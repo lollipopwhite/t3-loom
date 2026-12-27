@@ -1,15 +1,19 @@
 {
   "name": "T3 Loom",
   "slug": "t3-loom",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "releaseDate": "2026-12-28",
   "updateUrl": "https://t3-loom.pages.dev/manifest.json",
   "websiteUrl": "https://t3-loom.pages.dev",
   "repoUrl": "https://github.com/lollipopwhite/t3-loom",
   "changelog": [
-    "全新多后端存储架构：支持 本地同步目录（OneDrive/Dropbox/Syncthing/NAS 零配置）、Cloudflare R2 / S3（纯内置 SigV4 零依赖）、以及 Google Drive（rclone 100% 向下兼容）",
-    "内置在线自动检查更新 & 一键原地热更新重启（SHA-256 严格校验 + 自动备份旧代码 + 100% 保留所有本地设定与密钥）",
-    "适配 T3 Code v164：MERGE 时自动合并同名线程分组（Thread Group 去重），并清理 ordinal_buckets 计数表",
-    "Scratch 归档同步全面兼容三大后端，并静默处理首次推送时的 manifest 探测日志"
+    "新增完整中英双语切换（EN / 中文）：桌面端 App 顶栏与下载官网均支持一键实时切换语言并自动记忆偏好",
+    "保留全部多后端存储支持（本地同步文件夹 / Cloudflare R2 & S3 / Google Drive）与零配置丢失在线热更新",
+    "双语 GitHub 文档与中英文更新日志，方便全球用户直接上手"
+  ],
+  "changelogEn": [
+    "Full Bilingual UI (EN / 中文): 1-click instant language switcher in both the T3 Loom desktop app and the download website, with persistent preference",
+    "Preserves all 3 storage backends (Local Sync Folder / Cloudflare R2 & S3 / Google Drive) and zero-config-loss in-app self-updates",
+    "Bilingual GitHub README and release changelogs for effortless onboarding"
   ]
 }

@@ -345,7 +345,12 @@ function main() {
     try { history = JSON.parse(fs.readFileSync(HISTORY_PATH, "utf8")); } catch {}
   }
   const existingIdx = history.findIndex((h) => h.version === ver);
-  const histEntry = { version: ver, releaseDate: versionInfo.releaseDate, changelog: versionInfo.changelog || [] };
+  const histEntry = {
+    version: ver,
+    releaseDate: versionInfo.releaseDate,
+    changelog: versionInfo.changelog || [],
+    changelogEn: versionInfo.changelogEn || [],
+  };
   if (existingIdx >= 0) history[existingIdx] = histEntry;
   else history.unshift(histEntry);
   fs.writeFileSync(HISTORY_PATH, JSON.stringify(history, null, 2) + "\n", "utf8");
@@ -359,6 +364,7 @@ function main() {
     websiteUrl: versionInfo.websiteUrl,
     repoUrl: versionInfo.repoUrl,
     changelog: versionInfo.changelog || [],
+    changelogEn: versionInfo.changelogEn || [],
     updatePackage: {
       filename: updateTarName,
       url: `./releases/${updateTarName}`,

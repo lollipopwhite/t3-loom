@@ -87,6 +87,7 @@ const AGENT_SPECS = [
     name: "Antigravity",
     icon: "✨",
     desc: "T3 内置 Antigravity 对话与 Brain（自动跳过 OAuth Token 与设备 ID）",
+    descEn: "Built-in Antigravity chats & brain (auto-skips OAuth tokens & device IDs)",
     detectPath: () => path.join(T3_USERDATA, "providers", "antigravity"),
   },
   {
@@ -94,6 +95,7 @@ const AGENT_SPECS = [
     name: "Claude Code",
     icon: "🧡",
     desc: "~/.claude/projects 与 history.jsonl（跳过登录凭据与缓存）",
+    descEn: "~/.claude/projects & history.jsonl (skips credentials & caches)",
     detectPath: () => path.join(USER_PROFILE, ".claude"),
     dirs: [{ local: path.join(USER_PROFILE, ".claude", "projects"), remoteSub: "agents/claude/projects" }],
     files: [{ local: path.join(USER_PROFILE, ".claude", "history.jsonl"), remoteSub: "agents/claude/history.jsonl" }],
@@ -104,6 +106,7 @@ const AGENT_SPECS = [
     name: "Codex",
     icon: "💠",
     desc: "~/.codex/sessions 与 history.jsonl（跳过 auth.json 与日志）",
+    descEn: "~/.codex/sessions & history.jsonl (skips auth.json & logs)",
     detectPath: () => path.join(USER_PROFILE, ".codex"),
     dirs: [{ local: path.join(USER_PROFILE, ".codex", "sessions"), remoteSub: "agents/codex/sessions" }],
     files: [{ local: path.join(USER_PROFILE, ".codex", "history.jsonl"), remoteSub: "agents/codex/history.jsonl" }],
@@ -114,6 +117,7 @@ const AGENT_SPECS = [
     name: "Cursor Agent",
     icon: "🖱️",
     desc: "~/.cursor/chats 对话目录（跳过凭据与临时缓存）",
+    descEn: "~/.cursor/chats conversation directory (skips tokens & caches)",
     detectPath: () => path.join(USER_PROFILE, ".cursor"),
     dirs: [{ local: path.join(USER_PROFILE, ".cursor", "chats"), remoteSub: "agents/cursor/chats" }],
     files: [],
@@ -124,6 +128,7 @@ const AGENT_SPECS = [
     name: "OpenCode",
     icon: "🧩",
     desc: "~/.local/share/opencode 会话存储（跳过 auth.json 与日志）",
+    descEn: "~/.local/share/opencode session storage (skips auth.json & logs)",
     detectPath: () => {
       const p1 = path.join(USER_PROFILE, ".local", "share", "opencode");
       const p2 = path.join(APPDATA, "opencode");
@@ -143,6 +148,7 @@ const AGENT_SPECS = [
     name: "Kiro",
     icon: "👻",
     desc: "~/.kiro 对话与配置（跳过凭据、Token 与缓存）",
+    descEn: "~/.kiro sessions & context (skips credentials, tokens & caches)",
     detectPath: () => path.join(USER_PROFILE, ".kiro"),
     dirs: [{ local: path.join(USER_PROFILE, ".kiro", "sessions"), remoteSub: "agents/kiro/sessions" }],
     files: [],
@@ -170,6 +176,7 @@ function defaultConfig() {
   const vInfo = readVersionInfo();
   return {
     theme: "berry-dark",
+    lang: "zh",
     storageBackend: hasExistingGDriveSetup() ? "gdrive" : "local-folder",
     localSyncDir: suggestDefaultLocalSyncDir(),
     s3Endpoint: "",
@@ -255,6 +262,7 @@ function loadConfig() {
     try {
       const p = JSON.parse(fs.readFileSync(PREFS_JSON_PATH, "utf8"));
       if (typeof p.theme === "string") cfg.theme = p.theme;
+      if (p.lang === "en" || p.lang === "zh") cfg.lang = p.lang;
       if (typeof p.storageBackend === "string" && ["local-folder", "s3", "gdrive"].includes(p.storageBackend.trim())) {
         cfg.storageBackend = p.storageBackend.trim();
       }
@@ -322,6 +330,7 @@ function detectAgentsInfo(cfg) {
       name: spec.name,
       icon: spec.icon,
       desc: spec.desc,
+      descEn: spec.descEn || spec.desc,
       installed,
       enabled: !!cfg.agents[spec.id],
       path: p,
@@ -2159,6 +2168,7 @@ async function checkUpdateAsync(manifestUrlOverride = "") {
     hasUpdate,
     releaseDate: manifest.releaseDate || "",
     changelog: Array.isArray(manifest.changelog) ? manifest.changelog : [],
+    changelogEn: Array.isArray(manifest.changelogEn) ? manifest.changelogEn : [],
     websiteUrl: manifest.websiteUrl || vInfo.websiteUrl,
     manifestUrl,
     downloadUrl,

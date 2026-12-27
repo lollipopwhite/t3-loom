@@ -332,6 +332,20 @@
   .inline-row input { flex: 1; }
   .header-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
+  /* Language Switcher Pill */
+  .lang-switch {
+    display: inline-flex; align-items: center; gap: 2px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    padding: 3px; border-radius: 999px;
+  }
+  .lang-btn {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 11px; font-weight: 700; padding: 4px 9px; border-radius: 999px;
+    cursor: pointer; transition: all 0.16s ease;
+  }
+  .lang-btn:hover { color: var(--text); transform: none; border-color: transparent; background: transparent; }
+  .lang-btn.active { background: var(--accent); color: var(--btn-text); }
+
   /* Cute Low-Saturation Theme Swatches */
   .theme-bar {
     display: inline-flex; align-items: center; gap: 6px;
@@ -954,6 +968,11 @@
       </div>
     </div>
     <div class="header-right">
+      <!-- EN / 中文 Language Switcher -->
+      <div class="lang-switch" data-tip-title="切换界面语言 / Language" data-tip="在中英文界面之间一键即时切换并自动保存。\nSwitch instantaneously between English and Simplified Chinese.">
+        <button class="lang-btn" id="btnLangEn" onclick="applyLang('en', true)">EN</button>
+        <button class="lang-btn active" id="btnLangZh" onclick="applyLang('zh', true)">中文</button>
+      </div>
       <!-- 6 Ultra-Low-Saturation Cute Themes (3 Light + 3 Dark) -->
       <div class="theme-bar" data-tip-title="切换低饱和主题" data-tip="左侧 3 个是低饱和柔和亮色，右侧 3 个是低饱和柔和暗色；选中后会自动保存。">
         <button class="swatch" data-theme-id="sakura-light" style="background:#e8cfd7" data-tip-title="🌸 草莓奶昔（亮粉）" data-tip="超低饱和干枯玫瑰粉 + 暖奶油白底" onclick="applyTheme('sakura-light', true)">🌸</button>
@@ -1546,12 +1565,37 @@ function positionTooltip(clientX, clientY) {
   tooltipEl.style.top  = top + "px";
 }
 
+const TOOLTIP_EN_BY_TITLE = {
+  "无限待机中（关闭窗口自动退出后台）": ["Infinite Standby (Auto-Exit on Close)", "Zero-timeout SSE stream + 15s heartbeat:\n• Stays connected indefinitely while the window is open\n• Press F5 to reconnect seamlessly\n• Closing the window cleanly exits the background server after ~4.5s."],
+  "切换低饱和主题": ["Switch Morandi Theme", "Left 3 are soft pastel light themes, right 3 are low-saturation dark themes. Saved automatically."],
+  "当前版本与在线更新": ["App Version & Online Updates", "Click to check for updates now.\nIn-place updates replace only allowlisted program files — 100% preserving settings, rclone.conf, and secrets."],
+  "刷新 Google Drive 授权": ["Re-Authorize Google Drive", "Opens your browser to refresh the rclone Google Drive OAuth token."],
+  "重新检测全部状态": ["Refresh All Status", "Re-checks running T3 Code processes, local DB changes, remote snapshot, and Git repo status."],
+  "T3 Code 运行状态检测": ["T3 Code Process Guard", "SQLite cannot be safely copied while T3 Code is writing to it. Sync buttons lock while T3 Code (including tray/agy) is running and auto-unlock within 3s after closing."],
+  "同步后端连通状态": ["Storage Backend Status", "Supports 3 storage backends:\n• Local Sync Folder (OneDrive/Dropbox/Syncthing/NAS — zero rclone)\n• Cloudflare R2 / S3 (built-in SigV4 — zero rclone)\n• Google Drive (rclone)."],
+  "数据库 Schema 版本保护": ["SQLite Schema Protection", "Tracks T3 Code's effect_sql_migrations version.\nIf remote is newer than local, update T3 Code on this PC first before pulling."],
+  "SQLite 智能合并引擎": ["SQLite Smart Merge Engine", "Uses built-in node:sqlite for project/chat merging, WAL checkpointing, PRAGMA integrity_check, and cross-PC path remapping."],
+  "本机数据库快照信息": ["Local Database Snapshot", "Reads %USERPROFILE%\\.t3\\userdata\\statev2.sqlite and compares its SHA-256 fingerprint to detect local edits."],
+  "远端快照信息": ["Remote Snapshot Info", "Reads remote sync-meta.json (a few hundred bytes) for instant change detection."],
+  "MERGE 智能合并（两边都改过时最安全）": ["SMART MERGE (Safest when both PCs edited)", "1. Different projects/chats: merged from both sides.\n2. Same chat edited on one PC: newer wins.\n3. Same chat edited on BOTH PCs: newer stays in place, the other is cloned as [Sync Branch ...] with zero data loss.\n4. Automatically backs up local DB first."],
+  "PUSH 上传到远端": ["PUSH to Remote", "Checkpoints SQLite WAL in a temp directory and uploads your latest local snapshot & enabled modules to remote storage."],
+  "PULL 从远端下载": ["PULL to This PC", "Downloads remote DB to a temp directory, verifies integrity, auto-backs up local DB, and remaps cross-PC paths."],
+  "为什么会有 Git 仓库提醒？": ["Why Git Repo Reminder?", "T3 Loom syncs T3 chats, projects, and Scratch files; formal Git repos should still use git push/pull. This reminds you before switching PCs."],
+  "本机自动备份与一键回滚": ["Local Auto-Backups & Rollback", "Every Pull or Merge automatically saves a backup to %USERPROFILE%\\.t3\\sync-backups\\. Restoring also backs up the current DB first."],
+  "三大存储后端随时自由切换": ["3 Pluggable Storage Backends", "• Local Sync Folder: OneDrive/Dropbox/Syncthing/NAS/USB (zero rclone).\n• Cloudflare R2 / S3: Built-in AWS SigV4 (10 GB free on R2, zero rclone).\n• Google Drive: 100% compatible with existing rclone setups."],
+  "启动时自动检查在线更新": ["Auto-Check Updates on Startup", "Quietly checks manifest.json in the background on startup.\nWhen updating, SHA-256 and a strict program-file allowlist are verified, preserving all settings and secrets."],
+  "Swarm 实时监看看板": ["Swarm Live Monitor", "Read-only monitor for local Antigravity Swarm plans, members, board feed, and mention graph — safe to use while T3 Code is running."],
+};
+
 document.addEventListener("mouseover", (e) => {
   const el = e.target.closest("[data-tip]");
   if (!el) return;
   activeTipTarget = el;
-  const title = (el.getAttribute("data-tip-title") || "").replace(/\\n/g, "\n");
-  const body  = (el.getAttribute("data-tip") || "").replace(/\\n/g, "\n");
+  const rawTitle = (el.getAttribute("data-tip-title") || "").replace(/\\n/g, "\n");
+  const rawBody  = (el.getAttribute("data-tip") || "").replace(/\\n/g, "\n");
+  const enEntry = currentLang === "en" ? TOOLTIP_EN_BY_TITLE[rawTitle] : null;
+  const title = enEntry ? enEntry[0] : rawTitle;
+  const body  = enEntry ? enEntry[1] : rawBody;
   ttTitleEl.textContent = title;
   ttTitleEl.style.display = title ? "block" : "none";
   ttBodyEl.textContent = body;
@@ -1580,12 +1624,285 @@ document.addEventListener("mouseout", (e) => {
 });
 
 // =====================================================================
+// Bilingual i18n Engine (EN / 中文) — Instant, Lossless, Persisted
+// =====================================================================
+let currentLang = "zh";
+
+function L(zh, en) {
+  return currentLang === "en" ? en : zh;
+}
+
+const I18N_EXACT_EN = new Map([
+  ["无限待机中", "Infinite Standby"],
+  ["重连服务中...", "Reconnecting..."],
+  ["正在检测本机环境...", "Detecting local environment..."],
+  ["🔑 刷新授权", "🔑 Re-Auth"],
+  ["↻ 刷新", "↻ Refresh"],
+  ["✨ 同步总览", "✨ Sync Overview"],
+  ["⚙️ 全部设定 & 存储后端", "⚙️ Settings & Backends"],
+  ["🐝 Swarm 监看", "🐝 Swarm Monitor"],
+  ["🚀 一键更新并自动重启", "🚀 Update & Auto-Restart"],
+  ["稍后再说", "Later"],
+  ["T3 Code 状态", "T3 Code Status"],
+  ["存储后端", "Storage Backend"],
+  ["本地同步文件夹", "Local Sync Folder"],
+  ["数据库 Schema", "DB Schema"],
+  ["合并引擎", "Merge Engine"],
+  ["检测中", "Checking"],
+  ["检测中...", "Checking..."],
+  ["🛑 一键关闭全部 T3 进程", "🛑 Stop All T3 Processes"],
+  ["💻 本机数据库", "💻 Local Database"],
+  ["状态", "Status"],
+  ["加载中...", "Loading..."],
+  ["等待检测...", "Waiting..."],
+  ["快照", " Snapshot"],
+  ["🔀 MERGE 智能合并", "🔀 SMART MERGE"],
+  ["不同项目/聊天合并，同聊天新版本胜出，真分叉自动双留", "Merge projects & chats; newer wins; true forks auto-preserved"],
+  ["⬆️ PUSH 上传到远端", "⬆️ PUSH to Remote"],
+  ["用本机最新数据更新远端快照", "Upload local snapshot to remote storage"],
+  ["⬇️ PULL 下载到本机", "⬇️ PULL to This PC"],
+  ["拉取远端快照（自动备份旧库 + 自动适配路径）", "Pull remote snapshot (auto-backup + auto path remap)"],
+  ["调整同步设定 →", "Sync Settings →"],
+  ["🫧 实时进度与日志", "🫧 Live Progress & Logs"],
+  ["清空日志", "Clear Logs"],
+  ["就绪", "Ready"],
+  ["🌿 本地 Git 仓库提醒", "🌿 Local Git Repo Reminder"],
+  ["🛡️ 本机自动备份", "🛡️ Local Auto-Backups"],
+  ["📂 打开目录", "📂 Open Folder"],
+  ["刷新", "Refresh"],
+  ["☁️ 存储后端选择", "☁️ Storage Backend"],
+  ["🔍 测试当前后端连通性", "🔍 Test Connection"],
+  ["📁 本地同步文件夹", "📁 Local Sync Folder"],
+  ["免 rclone", "No rclone"],
+  ["配合 OneDrive / Dropbox / Syncthing / NAS / U 盘，零配置即开即用", "Works with OneDrive / Dropbox / Syncthing / NAS / USB — zero setup"],
+  ["纯内置 SigV4 协议，R2 免费 10GB 零流量费，跨网极速直连", "Built-in AWS SigV4; Cloudflare R2 gives 10 GB free & zero egress"],
+  ["直连 Google Drive（保留原 rclone 配置，老用户无感平滑升级）", "Direct Google Drive via rclone (100% compatible with existing setup)"],
+  ["本地同步文件夹路径", "Local Sync Folder Path"],
+  ["✨ 填入推荐路径", "✨ Use Suggested"],
+  ["Bucket 名称", "Bucket Name"],
+  ["Region（R2 填 auto）", "Region (auto for R2)"],
+  ["目录前缀（Prefix）", "Folder Prefix"],
+  ["未配置", "Not set"],
+  ["rclone Remote 名称", "rclone Remote Name"],
+  ["Google Drive 云端目录名", "Google Drive Folder Name"],
+  ["上传分块大小（Chunk Size）", "Upload Chunk Size"],
+  ["16M（省内存）", "16M (Low RAM)"],
+  ["64M（推荐）", "64M (Recommended)"],
+  ["128M（高速宽带）", "128M (Fast Network)"],
+  ["并发扫描数（Checkers）", "Parallel Checkers"],
+  ["🤖 全部 Agent 对话上下文同步", "🤖 Coding Agent Context Sync"],
+  ["悬停每个选项可查看详细说明", "Hover any option for details"],
+  ["⚡ Antigravity 极速模式（跳过临时日志，保留 Swarm 看板）", "⚡ Antigravity Turbo Mode (Skip Temp Logs, Keep Swarm Boards)"],
+  ["跳过 95% 临时 steps/logs 小文件，保留 .system_generated/swarm/，提速 10~20 倍", "Skips 95% tiny temp steps/logs while preserving .system_generated/swarm/ (10–20× faster)"],
+  ["📦 同步内容与 Scratch 过滤", "📦 Sync Scope & Scratch Filters"],
+  ["核心库 statev2.sqlite 始终同步", "Core DB statev2.sqlite always synced"],
+  ["🖼️ 聊天附件与浏览器截图", "🖼️ Chat Attachments & Screenshots"],
+  ["同步对话里上传的图片、附件与截图文件", "Sync images, attachments, and browser artifacts"],
+  ["🔧 MCP 配置与快捷键", "🔧 MCP Settings & Keybindings"],
+  ["同步 MCP 服务定义与快捷键（密钥仍隔离在本机）", "Sync settings.json & keybindings.json (secrets stay local)"],
+  ["🎨 字体大小与窗口缩放", "🎨 Font Size & UI Zoom"],
+  ["大屏台式机与小屏笔记本建议关闭，互不覆盖字号", "Recommended OFF when mixing desktop & laptop screens"],
+  ["📁 Scratch 工作目录文件（自动过滤依赖与编译缓存）", "📁 Scratch Workspace Files (Auto-Filter Deps & Build Caches)"],
+  ["同步临时对话里的源码、PDF、作业与脚本；自动跳过 node_modules/build/dist/.git/slprj/*.apk", "Sync code/docs/scripts in ~/.t3/scratch; skips node_modules/build/dist/.git/*.apk"],
+  ["📦 Scratch 打包极速同步（每目录 .tar.gz，提速 30×）", "📦 Scratch Per-Folder .tar.gz Bundles (30× Faster)"],
+  ["绕过 Google Drive 小文件限速，按目录指纹增量同步并保留文件级 MERGE", "Per-folder .tar.gz + SHA-256 fingerprint incremental sync with file-level MERGE"],
+  ["Scratch 单文件大小上限", "Scratch Max File Size"],
+  ["10 MB（超快）", "10 MB (Fastest)"],
+  ["25 MB（推荐默认）", "25 MB (Recommended)"],
+  ["不限制", "Unlimited"],
+  ["自定义额外跳过规则", "Extra Exclude Globs"],
+  ["🗺️ 跨电脑路径自动映射", "🗺️ Cross-PC Path Remapping"],
+  ["+ 添加一组映射", "+ Add Mapping"],
+  ["配置两台电脑上的等价根目录，Pull / Merge 后会自动检测并重写为本机存在的路径：", "Configure equivalent root folders across PCs (auto-remapped after Pull / Merge):"],
+  ["🚀 性能、在线自动更新与快捷目录", "🚀 Performance, Auto-Update & Folders"],
+  ["本机自动备份保留份数（1~30）", "Local Auto-Backups to Keep (1–30)"],
+  ["并发传输数（Transfers）", "Parallel Transfers"],
+  ["✨ 启动时自动检查在线更新", "✨ Auto-Check Updates on Startup"],
+  ["发现新版时自动提醒，SHA-256 严格校验后一键原地热更新并自动重启", "Checks manifest.json in background; SHA-256 verified in-place update & restart"],
+  ["更新源地址（manifest.json）", "Update Manifest URL (manifest.json)"],
+  ["🔍 立即检查更新", "🔍 Check Now"],
+  ["🔑 打开 rclone.conf 目录", "🔑 Open rclone.conf Folder"],
+  ["🛡️ 打开备份目录", "🛡️ Open Backups"],
+  ["📂 打开程序目录", "📂 Open App Folder"],
+  ["恢复默认", "Reset Defaults"],
+  ["💾 保存全部设定", "💾 Save All Settings"],
+  ["总览", "Overview"],
+  ["黑板", "Board"],
+  ["成员", "Members"],
+  ["关系图 & 重播", "Graph & Replay"],
+  ["无法读取本机 Swarm 看板", "Unable to read local Swarm board"],
+  ["↻ 重试加载", "↻ Retry"],
+  ["暂未发现本机 Antigravity Swarm 看板", "No local Antigravity Swarm boards found yet"],
+  ["⚡ 正在跑的任务 & 负责成员", "⚡ Active Tasks & Workers"],
+  ["🧵 各条工作线进度 (Threads)", "🧵 Thread Progress"],
+  ["在关系图按工作线查看 →", "View Lanes in Graph →"],
+  ["💬 实时黑板 (board.jsonl)", "💬 Live Board (board.jsonl)"],
+  ["展开全部长文", "Expand All"],
+  ["折叠全部长文", "Collapse All"],
+  ["跳到底部 ↓", "Jump to Latest ↓"],
+  ["全部发送者", "All Senders"],
+  ["全部点名对象", "All Mentions"],
+  ["全部类型", "All Types"],
+  ["仅 [done] 完工", "[done] Only"],
+  ["仅 brief 分派", "Briefs Only"],
+  ["仅含 @点名", "With @Mentions"],
+  ["仅 [stall] 告警", "[stall] Alerts"],
+  ["自动滚到最新", "Auto-scroll"],
+  ["清空筛选", "Clear Filters"],
+  ["👥 成员分组花名册", "👥 Members Roster"],
+  ["🕸️ 协作关系图 & 时间轴重播", "🕸️ Collaboration Graph & Timeline Replay"],
+  ["🕸️ 点名网", "🕸️ Mention Network"],
+  ["🧵 按工作线分组", "🧵 Thread Lanes"],
+  ["取消高亮", "Clear Focus"],
+  ["⏮ 上一步", "⏮ Prev"],
+  ["▶ 重播", "▶ Replay"],
+  ["⏸ 暂停", "⏸ Pause"],
+  ["⏭ 下一步", "⏭ Next"],
+  ["↺ 全部显示", "↺ Show All"],
+  ["全部", "All"],
+  ["确认操作", "Confirm"],
+  ["取消", "Cancel"],
+  ["确认继续", "Confirm"],
+  ["只读监看", "Read-Only"],
+  ["全部成员", "All Members"],
+  ["实时待命", "Live Standby"],
+  ["工作线", "Threads"],
+  ["协作消息", "Messages"],
+  ["成员活跃度", "Members"],
+  ["完工 / 分派", "Done / Briefs"],
+  ["当前无正在执行中的成员（全部处于待命或已结束状态）。", "No members are currently working (all standing by or finished)."],
+  ["暂无工作线计划记录。", "No thread lanes defined in plan.json."],
+  ["没有匹配当前筛选条件的消息。", "No messages match the current filters."],
+  ["点击任意节点、连线或使用上方重播条查看详细协作消息。", "Click any node/edge or use the replay bar above to inspect messages."],
+  ["已保存设定 ✨", "Settings saved ✨"],
+]);
+
+const I18N_PLACEHOLDERS_EN = new Map([
+  ["例如 C:\\Users\\you\\OneDrive\\T3-Code-Sync", "e.g. C:\\Users\\you\\OneDrive\\T3-Code-Sync"],
+  ["留空保持已保存的 Access Key ID", "Leave blank to keep saved Access Key ID"],
+  ["留空保持已保存的 Secret Key", "Leave blank to keep saved Secret Key"],
+  ["搜索关键词、@提及 或 #序号...", "Search keywords, @mentions, or #seq..."],
+  ["电脑 A 路径，如 C:\\Projects", "PC A path, e.g. C:\\Projects"],
+  ["电脑 B 路径，如 D:\\Projects", "PC B path, e.g. D:\\Projects"],
+]);
+
+const I18N_REGEX_EN = [
+  [/^(\d+)\s*条消息$/, "$1 msgs"],
+  [/^(\d+)\s*位成员$/, "$1 members"],
+  [/^(\d+)\s*人运行中$/, "$1 active"],
+  [/^最近活跃：(.*)$/, "Last active: $1"],
+  [/^共\s*(\d+)\s*条(?:\s*\/\s*总计\s*(\d+))?$/, (_, a, b) => (b ? `${a} / ${b} msgs` : `${a} msgs`)],
+  [/^已读\s*#(\d+)$/, "Read #$1"],
+  [/^发言\s*(\d+)$/, "Posts $1"],
+  [/^被点名\s*(\d+)$/, "Mentions $1"],
+  [/^第\s*(\d+)\s*\/\s*(\d+)\s*步$/, "Step $1 / $2"],
+  [/^进行中\s*\((\d+)\)$/, "Active ($1)"],
+  [/^待命中\s*\((\d+)\)$/, "Standing by ($1)"],
+  [/^已退役\s*\((\d+)\)$/, "Retired ($1)"],
+  [/^已完工\s*(\d+)\s*\/\s*(\d+)$/, "Done $1 / $2"],
+  [/^(\d+)\s*条相关消息$/, "$1 related msgs"],
+];
+
+const _origTextCache = new WeakMap();
+const _origAttrCache = new WeakMap();
+
+function translatePhraseEn(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (I18N_EXACT_EN.has(trimmed)) {
+    return raw.replace(trimmed, I18N_EXACT_EN.get(trimmed));
+  }
+  for (const [re, rep] of I18N_REGEX_EN) {
+    if (re.test(trimmed)) {
+      const next = typeof rep === "function" ? trimmed.replace(re, rep) : trimmed.replace(re, rep);
+      return raw.replace(trimmed, next);
+    }
+  }
+  return null;
+}
+
+function applyDomI18n(root = document.body) {
+  if (!root) return;
+  const toEn = currentLang === "en";
+
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+  let node;
+  while ((node = walker.nextNode())) {
+    const parent = node.parentElement;
+    if (!parent) continue;
+    const tag = parent.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE" || parent.id === "logBox" || parent.closest("#logBox")) continue;
+
+    if (!_origTextCache.has(node)) {
+      _origTextCache.set(node, node.nodeValue);
+    }
+    const orig = _origTextCache.get(node);
+    if (!toEn) {
+      if (node.nodeValue !== orig) node.nodeValue = orig;
+    } else {
+      const en = translatePhraseEn(orig);
+      if (en !== null && node.nodeValue !== en) node.nodeValue = en;
+    }
+  }
+
+  root.querySelectorAll("[placeholder]").forEach((el) => {
+    let rec = _origAttrCache.get(el);
+    if (!rec) { rec = {}; _origAttrCache.set(el, rec); }
+    if (rec.placeholder === undefined) rec.placeholder = el.getAttribute("placeholder") || "";
+    if (!toEn) {
+      el.setAttribute("placeholder", rec.placeholder);
+    } else if (I18N_PLACEHOLDERS_EN.has(rec.placeholder)) {
+      el.setAttribute("placeholder", I18N_PLACEHOLDERS_EN.get(rec.placeholder));
+    }
+  });
+}
+
+function applyLang(lang, persist = false) {
+  currentLang = lang === "en" ? "en" : "zh";
+  document.documentElement.lang = currentLang === "en" ? "en" : "zh-CN";
+  document.title = currentLang === "en" ? "T3 Loom ✦ Multi-PC Sync" : "T3 Loom ✦ 多电脑安全同步";
+  const enBtn = document.getElementById("btnLangEn");
+  const zhBtn = document.getElementById("btnLangZh");
+  if (enBtn) enBtn.classList.toggle("active", currentLang === "en");
+  if (zhBtn) zhBtn.classList.toggle("active", currentLang === "zh");
+
+  try { localStorage.setItem("t3-loom-lang", currentLang); } catch {}
+  if (persist) {
+    fetch("/api/prefs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lang: currentLang }),
+    }).catch(() => {});
+  }
+
+  applyDomI18n(document.body);
+  if (currentStatus) {
+    populateSettingsUI(currentStatus);
+    renderStatus(currentStatus);
+  }
+  loadBackups();
+  if (typeof renderSwarmOverview === "function" && currentSwarmDetail) {
+    renderSwarmOverview();
+    renderSwarmBoard({ preserveScroll: true });
+    renderSwarmMembers();
+    renderSwarmGraph();
+    applyDomI18n(document.getElementById("viewSwarm"));
+  }
+  if (latestUpdateInfo && latestUpdateInfo.hasUpdate) {
+    renderUpdateBannerFromInfo(latestUpdateInfo);
+  }
+  if (window.__syncDotGrid) window.__syncDotGrid();
+}
+
+// =====================================================================
 // App Logic
 // =====================================================================
 
 try {
   const savedTheme = localStorage.getItem("t3-sync-theme");
   if (savedTheme) applyTheme(savedTheme, false);
+  const savedLang = localStorage.getItem("t3-loom-lang");
+  if (savedLang === "en" || savedLang === "zh") currentLang = savedLang;
 } catch {}
 
 function esc(s) {
@@ -1661,15 +1978,15 @@ function confirmModal() { const fn = pendingModalFn; closeModal(); if (fn) fn();
 function renderPathRows() {
   const box = document.getElementById("pathMapList");
   if (!pathPairs.length) {
-    box.innerHTML = `<div class="empty-hint">暂无自定义盘符映射（可点右上角「+ 添加一组映射」）。</div>`;
+    box.innerHTML = `<div class="empty-hint">${esc(L("暂无自定义盘符映射（可点右上角「+ 添加一组映射」）。", "No custom path mappings yet (click '+ Add Mapping' above)."))}</div>`;
     return;
   }
   box.innerHTML = pathPairs.map((pair, idx) => `
     <div class="map-row">
-      <input type="text" value="${esc(pair[0])}" placeholder="电脑 A 路径，如 C:\\Projects" oninput="pathPairs[${idx}][0]=this.value" />
+      <input type="text" value="${esc(pair[0])}" placeholder="${esc(L("电脑 A 路径，如 C:\\Projects", "PC A path, e.g. C:\\Projects"))}" oninput="pathPairs[${idx}][0]=this.value" />
       <span class="map-arrow">↔</span>
-      <input type="text" value="${esc(pair[1])}" placeholder="电脑 B 路径，如 D:\\Projects" oninput="pathPairs[${idx}][1]=this.value" />
-      <button class="small danger" onclick="removePathRow(${idx})">删除</button>
+      <input type="text" value="${esc(pair[1])}" placeholder="${esc(L("电脑 B 路径，如 D:\\Projects", "PC B path, e.g. D:\\Projects"))}" oninput="pathPairs[${idx}][1]=this.value" />
+      <button class="small danger" onclick="removePathRow(${idx})">${esc(L("删除", "Remove"))}</button>
     </div>
   `).join("");
 }
@@ -1710,7 +2027,7 @@ function fillSuggestedLocalDir() {
   const suggested = (currentStatus && currentStatus.suggestedLocalSyncDir) || "";
   if (suggested) {
     document.getElementById("cfgLocalSyncDir").value = suggested;
-    showToast("✨ 已填入推荐同步目录");
+    showToast(L("✨ 已填入推荐同步目录", "✨ Filled suggested sync folder"));
   }
 }
 
@@ -1737,20 +2054,35 @@ async function testBackendConnection() {
     });
     const d = await res.json();
     if (d.ok) {
-      showToast(`✅ ${d.label} 连通正常：${d.detail || d.target}`);
+      showToast(L(`✅ ${d.label} 连通正常：${d.detail || d.target}`, `✅ Connected: ${d.detail || d.target}`));
     } else {
-      showToast(`❌ ${d.label} 连接失败：${d.error || "请检查配置"}`);
+      showToast(L(`❌ ${d.label} 连接失败：${d.error || "请检查配置"}`, `❌ Connection failed: ${d.error || "Check settings"}`));
     }
   } catch (e) {
-    showToast("测试失败: " + e.message);
+    showToast(L("测试失败: ", "Test failed: ") + e.message);
   } finally {
     if (btn) btn.disabled = false;
   }
 }
 
+function getBackendDisplayName(type, fallbackLabel) {
+  if (type === "local-folder") return L("本地同步文件夹", "Local Sync Folder");
+  if (type === "s3") return "Cloudflare R2 / S3";
+  if (type === "gdrive") return "Google Drive";
+  return fallbackLabel || "Remote";
+}
+
 function populateSettingsUI(st) {
   const p = st.prefs;
   if (p.theme) applyTheme(p.theme, false);
+  if ((p.lang === "en" || p.lang === "zh") && !window.__langInitializedFromServer) {
+    window.__langInitializedFromServer = true;
+    currentLang = p.lang;
+    document.documentElement.lang = currentLang === "en" ? "en" : "zh-CN";
+    document.getElementById("btnLangEn")?.classList.toggle("active", currentLang === "en");
+    document.getElementById("btnLangZh")?.classList.toggle("active", currentLang === "zh");
+    applyDomI18n(document.body);
+  }
 
   selectBackendUI(p.storageBackend || st.backendType || "gdrive");
   document.getElementById("cfgLocalSyncDir").value = p.localSyncDir || st.suggestedLocalSyncDir || "";
@@ -1765,23 +2097,23 @@ function populateSettingsUI(st) {
   const skTag = document.getElementById("s3SkStatus");
   if (akTag) {
     akTag.className = "tag " + (s3Sec.hasAccessKeyId ? "ok" : "");
-    akTag.textContent = s3Sec.hasAccessKeyId ? `已保存 ${s3Sec.accessKeyIdMasked}` : "未配置";
+    akTag.textContent = s3Sec.hasAccessKeyId ? L(`已保存 ${s3Sec.accessKeyIdMasked}`, `Saved ${s3Sec.accessKeyIdMasked}`) : L("未配置", "Not set");
   }
   if (skTag) {
     skTag.className = "tag " + (s3Sec.hasSecretAccessKey ? "ok" : "");
-    skTag.textContent = s3Sec.hasSecretAccessKey ? `已保存 ${s3Sec.secretAccessKeyMasked}` : "未配置";
+    skTag.textContent = s3Sec.hasSecretAccessKey ? L(`已保存 ${s3Sec.secretAccessKeyMasked}`, `Saved ${s3Sec.secretAccessKeyMasked}`) : L("未配置", "Not set");
   }
 
   const grid = document.getElementById("agentsGrid");
   grid.innerHTML = (st.agentsInfo || []).map(ag => `
-    <div class="switch-row" data-tip-title="${esc(ag.icon + ' ' + ag.name + ' 同步说明')}" data-tip="${esc((AGENT_TIPS[ag.id] || ag.desc) + '\n本机路径: ' + ag.path)}">
+    <div class="switch-row" data-tip-title="${esc(ag.icon + ' ' + ag.name + L(' 同步说明', ' Sync Info'))}" data-tip="${esc(L(AGENT_TIPS[ag.id] || ag.desc, ag.descEn || ag.desc) + L('\n本机路径: ', '\nLocal path: ') + ag.path)}">
       <div class="switch-info">
         <div class="switch-title">
           <span>${ag.icon} ${esc(ag.name)}</span>
-          <span class="tag ${ag.installed ? "ok" : ""}">${ag.installed ? "本机已检测到" : "未安装"}</span>
+          <span class="tag ${ag.installed ? "ok" : ""}">${ag.installed ? L("本机已检测到", "Detected") : L("未安装", "Not found")}</span>
           <span class="qmark">?</span>
         </div>
-        <div class="switch-desc">${esc(ag.desc)}</div>
+        <div class="switch-desc">${esc(L(ag.desc, ag.descEn || ag.desc))}</div>
       </div>
       <label class="switch">
         <input type="checkbox" data-agent-id="${esc(ag.id)}" ${ag.enabled ? "checked" : ""} />
@@ -1808,7 +2140,7 @@ function populateSettingsUI(st) {
   document.getElementById("cfgUpdateManifestUrl").value = p.updateManifestUrl || "https://t3-loom.pages.dev/manifest.json";
 
   const updTag = document.getElementById("settingsUpdateTag");
-  if (updTag && st.appVersion) updTag.textContent = `当前 v${st.appVersion}`;
+  if (updTag && st.appVersion) updTag.textContent = L(`当前 v${st.appVersion}`, `Current v${st.appVersion}`);
 
   pathPairs = (p.equivalentPathRoots || []).map(g => [g[0] || "", g[1] || ""]);
   renderPathRows();
@@ -1821,6 +2153,7 @@ async function saveAllSettings() {
   });
   const payload = {
     theme: document.documentElement.getAttribute("data-theme") || "berry-dark",
+    lang: currentLang,
     storageBackend: selectedBackend,
     localSyncDir: document.getElementById("cfgLocalSyncDir").value.trim(),
     s3Endpoint: document.getElementById("cfgS3Endpoint").value.trim(),
@@ -1858,7 +2191,7 @@ async function saveAllSettings() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(secBody),
       });
-      if (!sRes.ok) throw new Error("保存 S3 密钥失败");
+      if (!sRes.ok) throw new Error(L("保存 S3 密钥失败", "Failed to save S3 secrets"));
     }
 
     const res = await fetch("/api/prefs", {
@@ -1867,20 +2200,25 @@ async function saveAllSettings() {
       body: JSON.stringify(payload)
     });
     if (res.ok) {
-      showToast("💾 全部设定已保存并立即生效！");
+      showToast(L("💾 全部设定已保存并立即生效！", "💾 All settings saved!"));
       await loadStatus();
     }
   } catch (e) {
-    showToast("保存失败: " + e.message);
+    showToast(L("保存失败: ", "Save failed: ") + e.message);
   }
 }
 
 function confirmResetPrefs() {
-  openModal("恢复默认设定", "将所有同步选项、Agent 开关和路径映射恢复为推荐默认值（不会删除你的聊天记录或云端数据）。", true, async () => {
-    await fetch("/api/prefs/reset", { method: "POST" });
-    showToast("✨ 已恢复默认设定");
-    await loadStatus();
-  });
+  openModal(
+    L("恢复默认设定", "Reset Settings to Defaults"),
+    L("将所有同步选项、Agent 开关和路径映射恢复为推荐默认值（不会删除你的聊天记录或云端数据）。", "Reset all sync toggles, agent options, and path mappings to defaults (your chats and remote data are untouched)."),
+    true,
+    async () => {
+      await fetch("/api/prefs/reset", { method: "POST" });
+      showToast(L("✨ 已恢复默认设定", "✨ Defaults restored"));
+      await loadStatus();
+    }
+  );
 }
 
 async function openFolder(which) {
@@ -1893,7 +2231,7 @@ async function openFolder(which) {
 
 function renderStatus(st) {
   currentStatus = st;
-  const bLabel = st.backendLabel || "Google Drive";
+  const bLabel = getBackendDisplayName(st.backendType, st.backendLabel);
   const bTarget = st.backendTarget || st.remoteRoot || "";
   document.getElementById("pcMeta").textContent = `${st.machineName}  •  ${bLabel}  •  ${bTarget}`;
 
@@ -1907,14 +2245,14 @@ function renderStatus(st) {
   const cloudCardLabel = document.getElementById("cloudCardLabel");
   if (cloudCardLabel) cloudCardLabel.textContent = bLabel;
   const pushSubText = document.getElementById("pushSubText");
-  if (pushSubText) pushSubText.textContent = `用本机最新数据更新 ${bLabel} 快照`;
+  if (pushSubText) pushSubText.textContent = L(`用本机最新数据更新 ${bLabel} 快照`, `Update ${bLabel} snapshot from this PC`);
 
   const p = st.prefs;
-  const chips = ["🗄️ 核心库"];
-  if (p.syncAttachments) chips.push("🖼️ 附件");
-  if (p.syncSettings) chips.push("🔧 MCP/快捷键");
-  if (p.syncClientUiSettings) chips.push("🎨 界面字号");
-  if (p.syncScratch) chips.push(`${p.syncScratchBundle !== false ? "📦 Scratch 极速包" : "📁 Scratch"} (≤${p.scratchMaxFileSize})`);
+  const chips = [L("🗄️ 核心库", "🗄️ Core DB")];
+  if (p.syncAttachments) chips.push(L("🖼️ 附件", "🖼️ Attachments"));
+  if (p.syncSettings) chips.push(L("🔧 MCP/快捷键", "🔧 MCP & Keys"));
+  if (p.syncClientUiSettings) chips.push(L("🎨 界面字号", "🎨 UI Font/Zoom"));
+  if (p.syncScratch) chips.push(`${p.syncScratchBundle !== false ? L("📦 Scratch 极速包", "📦 Scratch Bundles") : "📁 Scratch"} (≤${p.scratchMaxFileSize})`);
   for (const ag of (st.agentsInfo || [])) {
     if (ag.enabled) chips.push(`${ag.icon} ${ag.name}`);
   }
@@ -1922,54 +2260,54 @@ function renderStatus(st) {
 
   const pillT3 = document.getElementById("pillT3");
   pillT3.innerHTML = st.t3Processes.length > 0
-    ? `<span class="dot err"></span>运行中 (${st.t3Processes.length} 进程)`
-    : `<span class="dot ok"></span>已关闭（可同步）`;
+    ? `<span class="dot err"></span>${esc(L(`运行中 (${st.t3Processes.length} 进程)`, `Running (${st.t3Processes.length} procs)`))}`
+    : `<span class="dot ok"></span>${esc(L("已关闭（可同步）", "Closed (Ready)"))}`;
 
   const pillG = document.getElementById("pillGDrive");
   if (st.requiresRclone && !st.rcloneOk) {
-    pillG.innerHTML = `<span class="dot err"></span>未装 rclone`;
+    pillG.innerHTML = `<span class="dot err"></span>${esc(L("未装 rclone", "No rclone"))}`;
   } else if (!st.backendOk) {
-    pillG.innerHTML = `<span class="dot err"></span>未连接 / 待配置`;
+    pillG.innerHTML = `<span class="dot err"></span>${esc(L("未连接 / 待配置", "Not Connected"))}`;
   } else {
-    pillG.innerHTML = `<span class="dot ok"></span>已就绪`;
+    pillG.innerHTML = `<span class="dot ok"></span>${esc(L("已就绪", "Ready"))}`;
   }
 
   const pillS = document.getElementById("pillSchema");
   const lVer = st.local.maxMigrationId;
   const rVer = st.remote ? st.remote.DbMaxMigrationId : null;
-  if (lVer != null && rVer != null && rVer > lVer) pillS.innerHTML = `<span class="dot err"></span>本机 v${lVer} < 远端 v${rVer}`;
-  else if (lVer != null && rVer != null && lVer > rVer) pillS.innerHTML = `<span class="dot warn"></span>本机 v${lVer} > 远端 v${rVer}`;
-  else pillS.innerHTML = `<span class="dot ok"></span>一致 (v${lVer ?? rVer ?? "-"})`;
+  if (lVer != null && rVer != null && rVer > lVer) pillS.innerHTML = `<span class="dot err"></span>${esc(L(`本机 v${lVer} < 远端 v${rVer}`, `Local v${lVer} < Remote v${rVer}`))}`;
+  else if (lVer != null && rVer != null && lVer > rVer) pillS.innerHTML = `<span class="dot warn"></span>${esc(L(`本机 v${lVer} > 远端 v${rVer}`, `Local v${lVer} > Remote v${rVer}`))}`;
+  else pillS.innerHTML = `<span class="dot ok"></span>${esc(L(`一致 (v${lVer ?? rVer ?? "-"})`, `Match (v${lVer ?? rVer ?? "-"})`))}`;
 
   document.getElementById("pillEngine").innerHTML = `<span class="dot ok"></span>node:sqlite (${esc(st.nodeVersion)})`;
 
   const localTag = document.getElementById("localTag");
   if (!st.local.exists) {
-    localTag.className = "tag warn"; localTag.textContent = "新安装";
-    document.getElementById("localKv").innerHTML = `<div class="k">数据库</div><div class="v">尚未创建 statev2.sqlite</div>`;
+    localTag.className = "tag warn"; localTag.textContent = L("新安装", "Fresh PC");
+    document.getElementById("localKv").innerHTML = `<div class="k">${esc(L("数据库", "Database"))}</div><div class="v">${esc(L("尚未创建 statev2.sqlite", "statev2.sqlite not created yet"))}</div>`;
   } else {
     localTag.className = st.localChanged ? "tag warn" : "tag ok";
-    localTag.textContent = st.localChanged ? "有本地改动" : "无新改动";
+    localTag.textContent = st.localChanged ? L("有本地改动", "Local Changes") : L("无新改动", "Up to Date");
     document.getElementById("localKv").innerHTML = `
-      <div class="k">大小</div><div class="v">${st.local.sizeMB} MB</div>
-      <div class="k">项目 / 聊天</div><div class="v">${st.local.projectCount} 个项目 / ${st.local.threadCount} 条聊天</div>
-      <div class="k">最后修改</div><div class="v">${esc(st.local.updatedLocal)}</div>
+      <div class="k">${esc(L("大小", "Size"))}</div><div class="v">${st.local.sizeMB} MB</div>
+      <div class="k">${esc(L("项目 / 聊天", "Projects / Chats"))}</div><div class="v">${esc(L(`${st.local.projectCount} 个项目 / ${st.local.threadCount} 条聊天`, `${st.local.projectCount} projects / ${st.local.threadCount} chats`))}</div>
+      <div class="k">${esc(L("最后修改", "Modified"))}</div><div class="v">${esc(st.local.updatedLocal)}</div>
       <div class="k">Schema</div><div class="v">v${st.local.maxMigrationId ?? "-"}</div>
     `;
   }
 
   const cloudTag = document.getElementById("cloudTag");
   if (!st.remote) {
-    cloudTag.className = "tag warn"; cloudTag.textContent = "远端为空";
-    document.getElementById("cloudKv").innerHTML = `<div class="k">状态</div><div class="v">${esc(bLabel)} 尚无同步快照</div>`;
+    cloudTag.className = "tag warn"; cloudTag.textContent = L("远端为空", "Remote Empty");
+    document.getElementById("cloudKv").innerHTML = `<div class="k">${esc(L("状态", "Status"))}</div><div class="v">${esc(L(`${bLabel} 尚无同步快照`, `No snapshot in ${bLabel} yet`))}</div>`;
   } else {
     cloudTag.className = st.remoteChanged ? "tag warn" : "tag ok";
-    cloudTag.textContent = st.remoteChanged ? "有远端更新" : "与上次一致";
-    const diffUser = st.remote.UserProfile && st.remote.UserProfile !== st.userProfile ? `（自动适配路径）` : "";
+    cloudTag.textContent = st.remoteChanged ? L("有远端更新", "Remote Updates") : L("与上次一致", "In Sync");
+    const diffUser = st.remote.UserProfile && st.remote.UserProfile !== st.userProfile ? L("（自动适配路径）", " (auto path remap)") : "";
     document.getElementById("cloudKv").innerHTML = `
-      <div class="k">大小</div><div class="v">${(st.remote.DbSizeBytes / 1048576).toFixed(2)} MB</div>
-      <div class="k">来源电脑</div><div class="v">${esc(st.remote.MachineName)} (${esc(st.remote.UserName)}) ${esc(diffUser)}</div>
-      <div class="k">推送时间</div><div class="v">${esc(st.remote.PushedAtLocal)}</div>
+      <div class="k">${esc(L("大小", "Size"))}</div><div class="v">${(st.remote.DbSizeBytes / 1048576).toFixed(2)} MB</div>
+      <div class="k">${esc(L("来源电脑", "Source PC"))}</div><div class="v">${esc(st.remote.MachineName)} (${esc(st.remote.UserName)}) ${esc(diffUser)}</div>
+      <div class="k">${esc(L("推送时间", "Pushed At"))}</div><div class="v">${esc(st.remote.PushedAtLocal)}</div>
       <div class="k">Schema</div><div class="v">v${st.remote.DbMaxMigrationId ?? "-"}</div>
     `;
   }
@@ -1988,7 +2326,7 @@ function renderStatus(st) {
     el.classList.add(cls);
     const sp = document.createElement("span");
     sp.className = "rec-badge";
-    sp.textContent = "推荐";
+    sp.textContent = L("推荐", "Best");
     el.appendChild(sp);
   };
 
@@ -1996,44 +2334,60 @@ function renderStatus(st) {
   if ((st.requiresRclone && !st.rcloneOk) || !st.backendOk) {
     banner.className = "banner err";
     if (st.requiresRclone && !st.rcloneOk) {
-      bTitle.textContent = "未检测到 rclone（或可切换免 rclone 后端）";
-      bDesc.textContent = "在「⚙️ 全部设定」中切换为「本地同步文件夹」或「Cloudflare R2 / S3」即可零 rclone 使用；或运行 T3-Sync-GDrive.bat 安装 rclone。";
+      bTitle.textContent = L("未检测到 rclone（或可切换免 rclone 后端）", "rclone not found (or switch to a zero-rclone backend)");
+      bDesc.textContent = L(
+        "在「⚙️ 全部设定」中切换为「本地同步文件夹」或「Cloudflare R2 / S3」即可零 rclone 使用；或运行 T3-Sync-GDrive.bat 安装 rclone。",
+        "Switch to 'Local Sync Folder' or 'Cloudflare R2 / S3' in Settings for zero-rclone sync, or run T3-Sync-GDrive.bat to install rclone."
+      );
     } else {
-      bTitle.textContent = `${bLabel} 未就绪或连接失败`;
-      bDesc.textContent = st.backendError || (st.backendType === "gdrive" ? "请点击右上角「🔑 刷新授权」完成浏览器登录。" : "请前往「⚙️ 全部设定」检查存储后端配置并测试连接。");
+      bTitle.textContent = L(`${bLabel} 未就绪或连接失败`, `${bLabel} is not connected`);
+      bDesc.textContent = st.backendError || (st.backendType === "gdrive"
+        ? L("请点击右上角「🔑 刷新授权」完成浏览器登录。", "Click '🔑 Re-Auth' in the top-right corner to authorize.")
+        : L("请前往「⚙️ 全部设定」检查存储后端配置并测试连接。", "Open Settings to configure your storage backend and test connection."));
     }
   } else if (st.t3Processes.length > 0) {
     banner.className = "banner err";
-    bTitle.textContent = "T3 Code 正在运行，已锁定同步按钮保护数据库";
-    bDesc.textContent = "关闭 T3 Code（含右下角托盘）后 3 秒内自动解锁：" + st.t3Processes.map(p => `${p.name}(${p.pid})`).join(", ");
+    bTitle.textContent = L("T3 Code 正在运行，已锁定同步按钮保护数据库", "T3 Code is running — sync locked to protect SQLite");
+    bDesc.textContent = L("关闭 T3 Code（含右下角托盘）后 3 秒内自动解锁：", "Close T3 Code (including tray icon) to auto-unlock within 3s: ") + st.t3Processes.map(p => `${p.name}(${p.pid})`).join(", ");
   } else if (lVer != null && rVer != null && rVer > lVer) {
     banner.className = "banner err";
-    bTitle.textContent = `版本警告：远端 T3 数据库版本 (v${rVer}) 高于本机 (v${lVer})`;
-    bDesc.textContent = "建议先更新本机 T3 Code，再执行 Pull 或 Merge！";
+    bTitle.textContent = L(`版本警告：远端 T3 数据库版本 (v${rVer}) 高于本机 (v${lVer})`, `Schema Warning: Remote DB (v${rVer}) is newer than Local (v${lVer})`);
+    bDesc.textContent = L("建议先更新本机 T3 Code，再执行 Pull 或 Merge！", "Please update T3 Code on this PC before running Pull or Merge.");
   } else {
     const sc = st.scenario;
     if (sc === "FIRST_PUSH") {
-      banner.className = "banner ok"; bTitle.textContent = `首次同步：建议执行 PUSH 上传到 ${bLabel}`;
-      bDesc.textContent = "远端目前为空，将上传本机全部项目、聊天记录与已勾选文件。"; addBadge("btnPush", "primary");
+      banner.className = "banner ok";
+      bTitle.textContent = L(`首次同步：建议执行 PUSH 上传到 ${bLabel}`, `First Sync: Push your data to ${bLabel}`);
+      bDesc.textContent = L("远端目前为空，将上传本机全部项目、聊天记录与已勾选文件。", "Remote storage is empty. PUSH uploads your local projects, chats, and enabled items.");
+      addBadge("btnPush", "primary");
     } else if (sc === "FIRST_PULL") {
-      banner.className = "banner ok"; bTitle.textContent = "新电脑首次同步：建议执行 PULL 下载到本机";
-      bDesc.textContent = "将拉取远端完整记录并自动适配本机路径。"; addBadge("btnPull", "primary");
+      banner.className = "banner ok";
+      bTitle.textContent = L("新电脑首次同步：建议执行 PULL 下载到本机", "New PC Setup: Pull remote snapshot");
+      bDesc.textContent = L("将拉取远端完整记录并自动适配本机路径。", "Downloads remote database & files and automatically remaps paths for this PC.");
+      addBadge("btnPull", "primary");
     } else if (sc === "PUSH") {
-      banner.className = "banner ok"; bTitle.textContent = "建议执行 PUSH：本机有新改动，远端无冲突";
-      bDesc.textContent = `将本机最新对话与文件增量上传到 ${bLabel}。`; addBadge("btnPush", "primary");
+      banner.className = "banner ok";
+      bTitle.textContent = L("建议执行 PUSH：本机有新改动，远端无冲突", "Recommended: PUSH local changes");
+      bDesc.textContent = L(`将本机最新对话与文件增量上传到 ${bLabel}。`, `Incrementally uploads your latest chats and files to ${bLabel}.`);
+      addBadge("btnPush", "primary");
     } else if (sc === "PULL") {
-      banner.className = "banner ok"; bTitle.textContent = `建议执行 PULL：${st.remote.MachineName} 推送了更新`;
-      bDesc.textContent = "拉取前会自动备份本机旧库，放心操作。"; addBadge("btnPull", "primary");
+      banner.className = "banner ok";
+      bTitle.textContent = L(`建议执行 PULL：${st.remote.MachineName} 推送了更新`, `Recommended: PULL updates from ${st.remote.MachineName}`);
+      bDesc.textContent = L("拉取前会自动备份本机旧库，放心操作。", "Your local DB is automatically backed up before applying remote updates.");
+      addBadge("btnPull", "primary");
     } else if (sc === "CONFLICT") {
-      banner.className = "banner purple"; bTitle.textContent = "两边都有新改动！强烈建议执行 MERGE 智能合并";
-      bDesc.textContent = `本机和 ${st.remote.MachineName} 均有更新。MERGE 会合并所有项目/聊天，真分叉自动双留、一条不丢！`;
+      banner.className = "banner purple";
+      bTitle.textContent = L("两边都有新改动！强烈建议执行 MERGE 智能合并", "Both PCs have changes — Strongly Recommended: SMART MERGE");
+      bDesc.textContent = L(`本机和 ${st.remote.MachineName} 均有更新。MERGE 会合并所有项目/聊天，真分叉自动双留、一条不丢！`, `Both this PC and ${st.remote.MachineName} changed. MERGE combines all projects/chats and clones true forks so zero messages are lost.`);
       addBadge("btnMerge", "merge");
     } else if (sc === "UP_TO_DATE") {
-      banner.className = "banner ok"; bTitle.textContent = `✨ 已同步：本机与 ${bLabel} 完全一致`;
-      bDesc.textContent = "可以直接打开 T3 Code 继续使用～";
+      banner.className = "banner ok";
+      bTitle.textContent = L(`✨ 已同步：本机与 ${bLabel} 完全一致`, `✨ In Sync: Local matches ${bLabel}`);
+      bDesc.textContent = L("可以直接打开 T3 Code 继续使用～", "You're all set — open T3 Code whenever you like!");
     } else {
-      banner.className = "banner warn"; bTitle.textContent = "本机与远端均无数据库";
-      bDesc.textContent = "请先打开一次 T3 Code 初始化数据库。";
+      banner.className = "banner warn";
+      bTitle.textContent = L("本机与远端均无数据库", "No database found locally or remotely");
+      bDesc.textContent = L("请先打开一次 T3 Code 初始化数据库。", "Launch T3 Code once to initialize statev2.sqlite.");
     }
   }
 
@@ -2059,16 +2413,16 @@ function renderStatus(st) {
   const gitList = document.getElementById("gitList");
   const gitTag = document.getElementById("gitTag");
   if (!st.gitRepos || st.gitRepos.length === 0) {
-    gitTag.className = "tag"; gitTag.textContent = "无";
-    gitList.innerHTML = `<div class="empty-hint">未检测到已注册的本地 Git 仓库（Scratch 文件由本工具自动同步）。</div>`;
+    gitTag.className = "tag"; gitTag.textContent = L("无", "None");
+    gitList.innerHTML = `<div class="empty-hint">${esc(L("未检测到已注册的本地 Git 仓库（Scratch 文件由本工具自动同步）。", "No registered local Git repositories detected (Scratch files are synced automatically)."))}</div>`;
   } else {
     const dirtyCount = st.gitRepos.filter(g => g.dirty > 0 || g.ahead > 0).length;
     gitTag.className = dirtyCount > 0 ? "tag warn" : "tag ok";
-    gitTag.textContent = dirtyCount > 0 ? `${dirtyCount} 个待推送` : "全部干净";
+    gitTag.textContent = dirtyCount > 0 ? L(`${dirtyCount} 个待推送`, `${dirtyCount} pending`) : L("全部干净", "All Clean");
     gitList.innerHTML = st.gitRepos.map(g => {
       const badge = (g.dirty > 0 || g.ahead > 0)
-        ? `<span class="tag warn">${g.dirty > 0 ? g.dirty + " 未提交" : ""}${g.dirty > 0 && g.ahead > 0 ? " · " : ""}${g.ahead > 0 ? g.ahead + " 未 push" : ""}</span>`
-        : `<span class="tag ok">干净</span>`;
+        ? `<span class="tag warn">${g.dirty > 0 ? g.dirty + L(" 未提交", " dirty") : ""}${g.dirty > 0 && g.ahead > 0 ? " · " : ""}${g.ahead > 0 ? g.ahead + L(" 未 push", " ahead") : ""}</span>`
+        : `<span class="tag ok">${esc(L("干净", "Clean"))}</span>`;
       return `<div class="list-item"><div><b>${esc(g.title)}</b><div class="meta">${esc(g.path)} (${esc(g.branch || "-")})</div></div>${badge}</div>`;
     }).join("");
   }
@@ -2076,6 +2430,46 @@ function renderStatus(st) {
   if (!updateCheckTriggeredOnce && p.autoCheckUpdates !== false) {
     updateCheckTriggeredOnce = true;
     setTimeout(() => checkForUpdates(false), 900);
+  }
+}
+
+function renderUpdateBannerFromInfo(info) {
+  const badge = document.getElementById("verBadge");
+  const tag = document.getElementById("settingsUpdateTag");
+  const banner = document.getElementById("updateBanner");
+  if (!info) return;
+  if (info.hasUpdate) {
+    if (badge) {
+      badge.classList.add("has-update");
+      badge.textContent = `v${info.currentVersion} → v${info.latestVersion} ✨`;
+    }
+    if (tag) {
+      tag.className = "tag warn";
+      tag.textContent = L(`有新版 v${info.latestVersion}`, `Update v${info.latestVersion}`);
+    }
+    document.getElementById("updateBannerTitle").textContent = L(
+      `🎉 发现新版本 T3 Loom v${info.latestVersion}（当前 v${info.currentVersion}）`,
+      `🎉 T3 Loom v${info.latestVersion} is available (current v${info.currentVersion})`
+    );
+    const list = (currentLang === "en" && Array.isArray(info.changelogEn) && info.changelogEn.length)
+      ? info.changelogEn
+      : (info.changelog || []);
+    const notes = list.slice(0, 3).map((x) => `• ${x}`).join("  ");
+    document.getElementById("updateBannerDesc").textContent = notes || L(
+      `发布日期 ${info.releaseDate || ""}，更新仅替换程序文件，100% 保留你的设置与密钥。`,
+      `Released ${info.releaseDate || ""}. Replaces only program files; 100% of settings & secrets stay untouched.`
+    );
+    banner.classList.add("show");
+  } else {
+    if (badge) {
+      badge.classList.remove("has-update");
+      badge.textContent = `v${info.currentVersion}`;
+    }
+    if (tag) {
+      tag.className = "tag ok";
+      tag.textContent = L(`已是最新 v${info.currentVersion}`, `Latest v${info.currentVersion}`);
+    }
+    banner.classList.remove("show");
   }
 }
 
@@ -2088,41 +2482,18 @@ async function checkForUpdates(manual = false) {
     const res = await fetch("/api/update/check" + q, { cache: "no-store" });
     const info = await res.json();
     if (!info.ok) {
-      if (manual) showToast("检查更新失败：" + (info.error || "网络异常"));
+      if (manual) showToast(L("检查更新失败：", "Update check failed: ") + (info.error || "Network error"));
       return;
     }
     latestUpdateInfo = info;
-    const badge = document.getElementById("verBadge");
-    const tag = document.getElementById("settingsUpdateTag");
-    const banner = document.getElementById("updateBanner");
-    if (info.hasUpdate) {
-      if (badge) {
-        badge.classList.add("has-update");
-        badge.textContent = `v${info.currentVersion} → v${info.latestVersion} ✨`;
-      }
-      if (tag) {
-        tag.className = "tag warn";
-        tag.textContent = `有新版 v${info.latestVersion}`;
-      }
-      document.getElementById("updateBannerTitle").textContent = `🎉 发现新版本 T3 Loom v${info.latestVersion}（当前 v${info.currentVersion}）`;
-      const notes = (info.changelog || []).slice(0, 3).map((x) => `• ${x}`).join("  ");
-      document.getElementById("updateBannerDesc").textContent = notes || `发布日期 ${info.releaseDate || ""}，更新仅替换程序文件，100% 保留你的设置与密钥。`;
-      banner.classList.add("show");
-      if (manual) showToast(`🎉 发现新版本 v${info.latestVersion}！`);
-    } else {
-      if (badge) {
-        badge.classList.remove("has-update");
-        badge.textContent = `v${info.currentVersion}`;
-      }
-      if (tag) {
-        tag.className = "tag ok";
-        tag.textContent = `已是最新 v${info.currentVersion}`;
-      }
-      banner.classList.remove("show");
-      if (manual) showToast(`✨ 当前已是最新版本 v${info.currentVersion}`);
+    renderUpdateBannerFromInfo(info);
+    if (manual) {
+      showToast(info.hasUpdate
+        ? L(`🎉 发现新版本 v${info.latestVersion}！`, `🎉 New version v${info.latestVersion} available!`)
+        : L(`✨ 当前已是最新版本 v${info.currentVersion}`, `✨ You're on the latest version v${info.currentVersion}`));
     }
   } catch (e) {
-    if (manual) showToast("检查更新失败：" + e.message);
+    if (manual) showToast(L("检查更新失败：", "Update check failed: ") + e.message);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -2134,10 +2505,16 @@ function dismissUpdateBanner() {
 
 function confirmApplyUpdate() {
   if (!latestUpdateInfo || isBusy) return;
-  const lines = (latestUpdateInfo.changelog || []).map((x) => `• ${x}`).join("\n");
+  const list = (currentLang === "en" && Array.isArray(latestUpdateInfo.changelogEn) && latestUpdateInfo.changelogEn.length)
+    ? latestUpdateInfo.changelogEn
+    : (latestUpdateInfo.changelog || []);
+  const lines = list.map((x) => `• ${x}`).join("\n");
   openModal(
-    `🚀 升级到 T3 Loom v${latestUpdateInfo.latestVersion}`,
-    `当前版本：v${latestUpdateInfo.currentVersion} → 目标版本：v${latestUpdateInfo.latestVersion}\n\n更新内容：\n${lines || "• 性能优化与问题修复"}\n\n安全保障：\n• 下载后严格校验 SHA-256 指纹与文件白名单\n• 自动备份旧程序到 _update-backups\\\n• 100% 保留你的偏好设置、rclone.conf 与密钥，更新后窗口自动刷新重启。`,
+    L(`🚀 升级到 T3 Loom v${latestUpdateInfo.latestVersion}`, `🚀 Upgrade to T3 Loom v${latestUpdateInfo.latestVersion}`),
+    L(
+      `当前版本：v${latestUpdateInfo.currentVersion} → 目标版本：v${latestUpdateInfo.latestVersion}\n\n更新内容：\n${lines || "• 性能优化与问题修复"}\n\n安全保障：\n• 下载后严格校验 SHA-256 指纹与文件白名单\n• 自动备份旧程序到 _update-backups\\\n• 100% 保留你的偏好设置、rclone.conf 与密钥，更新后窗口自动刷新重启。`,
+      `Version: v${latestUpdateInfo.currentVersion} → v${latestUpdateInfo.latestVersion}\n\nWhat's New:\n${lines || "• Stability & performance improvements"}\n\nSafety Guarantees:\n• Strict SHA-256 & program-file allowlist check\n• Old files backed up to _update-backups\\\n• 100% preserves preferences, rclone.conf & secrets, then auto-restarts on the same port.`
+    ),
     false,
     () => executeApplyUpdate()
   );
@@ -2219,13 +2596,13 @@ async function loadBackups() {
     const data = await res.json();
     const el = document.getElementById("backupList");
     if (!data.backups || data.backups.length === 0) {
-      el.innerHTML = `<div class="empty-hint">暂无本机备份（首次 Pull 或 Merge 时自动创建）。</div>`;
+      el.innerHTML = `<div class="empty-hint">${esc(L("暂无本机备份（首次 Pull 或 Merge 时自动创建）。", "No local backups yet (created automatically before Pull or Merge)."))}</div>`;
       return;
     }
     el.innerHTML = data.backups.map(b => `
       <div class="list-item">
         <div><b>${esc(b.name)}</b><div class="meta">${b.sizeMB} MB</div></div>
-        <button class="small" ${isBusy || (currentStatus && currentStatus.t3Processes.length > 0) ? "disabled" : ""} onclick="confirmRestore('${esc(b.name)}')">恢复</button>
+        <button class="small" ${isBusy || (currentStatus && currentStatus.t3Processes.length > 0) ? "disabled" : ""} onclick="confirmRestore('${esc(b.name)}')">${esc(L("恢复", "Restore"))}</button>
       </div>
     `).join("");
   } catch {}
@@ -2238,15 +2615,39 @@ function requestSync(action) {
   const rVer = st.remote ? st.remote.DbMaxMigrationId : null;
 
   if ((action === "pull" || action === "merge") && lVer != null && rVer != null && rVer > lVer) {
-    openModal("⚠️ Schema 版本不匹配", `云端数据库来自更新版 T3 Code (v${rVer})，本机为 v${lVer}。\n强烈建议先更新本机 T3 Code 再同步。\n\n确定仍要继续 ${action.toUpperCase()} 吗？`, true, () => executeSync(action));
+    openModal(
+      L("⚠️ Schema 版本不匹配", "⚠️ Schema Version Mismatch"),
+      L(
+        `云端数据库来自更新版 T3 Code (v${rVer})，本机为 v${lVer}。\n强烈建议先更新本机 T3 Code 再同步。\n\n确定仍要继续 ${action.toUpperCase()} 吗？`,
+        `Remote DB is from a newer T3 Code (v${rVer}), while this PC is v${lVer}.\nUpdating T3 Code first is strongly recommended.\n\nContinue ${action.toUpperCase()} anyway?`
+      ),
+      true,
+      () => executeSync(action)
+    );
     return;
   }
   if (action === "push" && st.remoteChanged) {
-    openModal("⚠️ 确认覆盖云端？", `云端已有来自 ${st.remote.MachineName} (${st.remote.PushedAtLocal}) 的更新。\n直接 PUSH 会覆盖云端记录！\n\n若不想丢失另一台电脑的对话，请取消并改选「MERGE 智能合并」。`, true, () => executeSync("push"));
+    openModal(
+      L("⚠️ 确认覆盖远端？", "⚠️ Overwrite Remote Snapshot?"),
+      L(
+        `远端已有来自 ${st.remote.MachineName} (${st.remote.PushedAtLocal}) 的更新。\n直接 PUSH 会覆盖远端记录！\n\n若不想丢失另一台电脑的对话，请取消并改选「MERGE 智能合并」。`,
+        `Remote has newer changes from ${st.remote.MachineName} (${st.remote.PushedAtLocal}).\nPUSH will overwrite remote data.\n\nCancel and choose SMART MERGE to keep both sides.`
+      ),
+      true,
+      () => executeSync("push")
+    );
     return;
   }
   if (action === "pull" && st.localChanged) {
-    openModal("⚠️ 确认覆盖本机？", `本机数据库自上次同步后有过修改。\n直接 PULL 会覆盖本机（会自动备份旧库）。\n\n若想保留两边对话，请取消并改选「MERGE 智能合并」。`, true, () => executeSync("pull"));
+    openModal(
+      L("⚠️ 确认覆盖本机？", "⚠️ Overwrite Local Database?"),
+      L(
+        `本机数据库自上次同步后有过修改。\n直接 PULL 会覆盖本机（会自动备份旧库）。\n\n若想保留两边对话，请取消并改选「MERGE 智能合并」。`,
+        `This PC has local changes since the last sync.\nPULL will replace your local DB (an automatic backup will be saved).\n\nCancel and choose SMART MERGE to keep both sides.`
+      ),
+      true,
+      () => executeSync("pull")
+    );
     return;
   }
   executeSync(action);
@@ -2277,44 +2678,57 @@ async function executeSync(action) {
 }
 
 function triggerReconnect() {
-  openModal("🔑 刷新 Google Drive 授权", "将弹出浏览器重新授权。\n如果你刚在 Google Cloud 点了「发布应用」，刷新一次即可永久有效！", false, () => executeSync("reconnect"));
+  openModal(
+    L("🔑 刷新 Google Drive 授权", "🔑 Re-Authorize Google Drive"),
+    L("将弹出浏览器重新授权。\n如果你刚在 Google Cloud 点了「发布应用」，刷新一次即可永久有效！", "Opens your browser to refresh the rclone Google Drive OAuth token."),
+    false,
+    () => executeSync("reconnect")
+  );
 }
 
 function confirmRestore(name) {
-  openModal("🛡️ 确认恢复本机备份？", `将把本机 T3 数据库回滚到 ${name}（恢复前会自动把当前库再存一份备份）。`, true, async () => {
-    isBusy = true;
-    renderStatus(currentStatus);
-    appendLog(`=== 正在恢复备份 ${name} ===`, "info");
-    try {
-      const res = await fetch("/api/restore", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name })
-      });
-      const data = await res.json();
-      appendLog(res.ok ? `[SUCCESS] 已恢复备份 ${name}！` : `[ERROR] ${data.error}`, res.ok ? "ok" : "err");
-    } catch (e) {
-      appendLog("[ERROR] " + e.message, "err");
-    } finally {
-      isBusy = false;
-      await loadStatus();
-      await loadBackups();
+  openModal(
+    L("🛡️ 确认恢复本机备份？", "🛡️ Restore Local Backup?"),
+    L(`将把本机 T3 数据库回滚到 ${name}（恢复前会自动把当前库再存一份备份）。`, `Rolls back your local T3 database to ${name} (your current DB will be backed up first).`),
+    true,
+    async () => {
+      isBusy = true;
+      renderStatus(currentStatus);
+      appendLog(`=== Restoring backup ${name} ===`, "info");
+      try {
+        const res = await fetch("/api/restore", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name })
+        });
+        const data = await res.json();
+        appendLog(res.ok ? `[SUCCESS] Restored ${name}` : `[ERROR] ${data.error}`, res.ok ? "ok" : "err");
+      } catch (e) {
+        appendLog("[ERROR] " + e.message, "err");
+      } finally {
+        isBusy = false;
+        await loadStatus();
+        await loadBackups();
+      }
     }
-  });
+  );
 }
 
 function confirmStopT3() {
   if (!currentStatus || isBusy) return;
   const procs = currentStatus.t3Processes || [];
   if (procs.length === 0) {
-    showToast("当前没有运行中的 T3 进程 ✨");
+    showToast(L("当前没有运行中的 T3 进程 ✨", "No running T3 Code processes ✨"));
     return;
   }
   const preview = procs.slice(0, 6).map(p => `• ${p.name} (PID ${p.pid})`).join("\n")
-    + (procs.length > 6 ? `\n• ...等共 ${procs.length} 个进程` : "");
+    + (procs.length > 6 ? L(`\n• ...等共 ${procs.length} 个进程`, `\n• ...and ${procs.length} total`) : "");
   openModal(
-    "🛑 确认关闭全部 T3 进程？",
-    `检测到 ${procs.length} 个运行中的 T3 相关进程：\n${preview}\n\n请先确认 T3 Code 中没有正在生成中的 AI 回复或未保存任务。\n系统将先优雅关闭主窗口以安全落盘 SQLite WAL，若仍有后台托盘/子进程再执行精准清理。`,
+    L("🛑 确认关闭全部 T3 进程？", "🛑 Stop All T3 Code Processes?"),
+    L(
+      `检测到 ${procs.length} 个运行中的 T3 相关进程：\n${preview}\n\n请先确认 T3 Code 中没有正在生成中的 AI 回复或未保存任务。\n系统将先优雅关闭主窗口以安全落盘 SQLite WAL，若仍有后台托盘/子进程再执行精准清理。`,
+      `Detected ${procs.length} running T3 processes:\n${preview}\n\nMake sure no AI response or task is actively running.\nPhase 1 sends a graceful close signal so SQLite flushes WAL safely; Phase 2 cleans up any remaining tray/child PIDs.`
+    ),
     true,
     () => executeStopT3()
   );
@@ -2362,7 +2776,7 @@ function setStandbyState(connected) {
   if (!badge || !dot || !text) return;
   badge.classList.toggle("reconnecting", !connected);
   dot.className = connected ? "dot ok" : "dot spin";
-  text.textContent = connected ? "无限待机中" : "重连服务中...";
+  text.textContent = connected ? L("无限待机中", "Infinite Standby") : L("重连服务中...", "Reconnecting...");
 }
 
 let activeEventSource = null;
@@ -4274,6 +4688,7 @@ function renderSwarmView(payload, opts = {}) {
   renderSwarmBoard({ preserveScroll: !!opts.preserveScroll });
   renderSwarmMembers();
   renderSwarmGraph();
+  if (currentLang === "en") applyDomI18n(document.getElementById("viewSwarm"));
   if (window.__syncDotGrid) window.__syncDotGrid();
 }
 
@@ -4325,6 +4740,7 @@ async function loadSwarm(swarmId = selectedSwarmId, opts = {}) {
   }
 }
 
+applyLang(currentLang, false);
 connectEvents();
 loadStatus();
 loadBackups();

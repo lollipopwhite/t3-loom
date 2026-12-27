@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="berry-dark">
+<html lang="en" data-theme="berry-dark">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>T3 Loom ✦ 多电脑安全同步与更新中心</title>
-<meta name="description" content="T3 Loom — 专为 T3 Code 打造的多后端（本地同步文件夹 / Cloudflare R2 / Google Drive）跨电脑同步桌面工具，支持 SQLite 智能合并、分叉双留、Swarm 看板监看与零配置丢失在线热更新。" />
+<title>T3 Loom ✦ Multi-PC Sync & Update Hub</title>
+<meta name="description" content="T3 Loom — Multi-backend (Local Sync Folder / Cloudflare R2 & S3 / Google Drive) Windows desktop sync & Swarm monitor for T3 Code, with smart SQLite merge, fork preservation, and zero-config-loss auto-updates." />
 <style>
   /* 6 Ultra-Low-Saturation Cute Morandi Themes — Identical Palette to T3 Loom Desktop App */
   :root[data-theme="sakura-light"] {
@@ -103,6 +103,19 @@
   .brand .sub { font-size: 12px; color: var(--muted); }
   .top-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
+  .lang-switch {
+    display: inline-flex; align-items: center; gap: 2px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    padding: 3px; border-radius: 999px;
+  }
+  .lang-btn {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+    cursor: pointer; transition: all 0.16s ease;
+  }
+  .lang-btn:hover { color: var(--text); }
+  .lang-btn.active { background: var(--accent); color: var(--btn-text); }
+
   .theme-bar {
     display: inline-flex; align-items: center; gap: 6px;
     background: var(--surface-2); border: 1px solid var(--border);
@@ -134,7 +147,7 @@
   }
   .hero { text-align: left; gap: 16px; }
   .hero h2 { font-size: 26px; font-weight: 800; letter-spacing: -0.4px; line-height: 1.3; }
-  .hero p { font-size: 14px; color: var(--muted); max-width: 720px; }
+  .hero p { font-size: 14px; color: var(--muted); max-width: 740px; }
   .hero-badges { display: flex; flex-wrap: wrap; gap: 8px; }
 
   .dl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
@@ -218,12 +231,16 @@
     <div class="brand">
       <div class="logo">T3</div>
       <div>
-        <h1>T3 Loom <span class="pill" id="verPill">v1.1.0</span></h1>
-        <div class="sub">T3 Code 跨电脑安全同步 · 智能分叉合并 · 零配置丢失更新</div>
+        <h1>T3 Loom <span class="pill" id="verPill">v1.2.0</span></h1>
+        <div class="sub" data-i18n="brandSub">Multi-PC Sync for T3 Code · Smart Fork Merge · Zero-Config-Loss Updates</div>
       </div>
     </div>
     <div class="top-right">
-      <div class="theme-bar" title="切换低饱和莫兰迪主题">
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button class="lang-btn" id="btnLangEn" onclick="setSiteLang('en')">EN</button>
+        <button class="lang-btn" id="btnLangZh" onclick="setSiteLang('zh')">中文</button>
+      </div>
+      <div class="theme-bar" title="Switch Theme / 切换主题">
         <button class="swatch" data-theme-id="sakura-light" style="background:#e8cfd7" onclick="applyTheme('sakura-light')">🌸</button>
         <button class="swatch" data-theme-id="matcha-light" style="background:#cddbd1" onclick="applyTheme('matcha-light')">🍵</button>
         <button class="swatch" data-theme-id="cloud-light" style="background:#ced7e8" onclick="applyTheme('cloud-light')">☁️</button>
@@ -232,66 +249,66 @@
         <button class="swatch" data-theme-id="sage-dark" style="background:#3e4d45" onclick="applyTheme('sage-dark')">🌿</button>
         <button class="swatch" data-theme-id="blueberry-dark" style="background:#3d4559" onclick="applyTheme('blueberry-dark')">🫐</button>
       </div>
-      <a class="btn small" id="repoLink" href="https://github.com/lollipopwhite/t3-loom" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+      <a class="btn small" id="repoLink" href="https://github.com/lollipopwhite/t3-loom" target="_blank" rel="noopener" data-i18n="repoBtn">GitHub ↗</a>
     </div>
   </header>
 
   <!-- Hero & Downloads -->
   <section class="card hero">
     <div class="hero-badges">
-      <span class="pill ok">✓ SHA-256 严格校验</span>
-      <span class="pill purple">✓ 零配置丢失原地更新</span>
-      <span class="pill" id="datePill">发布日期：加载中...</span>
+      <span class="pill ok" data-i18n="badgeSha">✓ SHA-256 Verified</span>
+      <span class="pill purple" data-i18n="badgeZeroLoss">✓ Zero-Config-Loss In-Place Update</span>
+      <span class="pill" id="datePill">Release: ...</span>
     </div>
-    <h2>台式机与笔记本无缝切换，<br/>像织布一样安全合并每一次对话</h2>
-    <p>
-      纯零依赖 Windows 桌面工具，专为 T3 Code 打造：支持 SQLite 项目/聊天级智能合并与真分叉双留、跨机用户名与盘符自动重写、
-      6 大 Coding Agent 上下文同步、Swarm 实时看板监看，以及三大存储后端自由切换。
+    <h2 id="heroTitle">Switch smoothly between Desktop &amp; Laptop,<br/>weaving every conversation together safely</h2>
+    <p data-i18n="heroDesc">
+      Zero-dependency Windows desktop app built for T3 Code: project &amp; chat-level SQLite smart merge with fork preservation,
+      automatic cross-PC username &amp; drive path remapping, 6 coding agent contexts, read-only Swarm Board monitor, and 3 pluggable storage backends.
     </p>
 
     <div class="dl-grid">
       <div class="dl-card featured">
         <div>
           <div class="dl-title">
-            <span>⚡ 老电脑一键更新（保留全部设定）</span>
-            <span class="pill ok">推荐已有安装</span>
+            <span data-i18n="dlUpdTitle">⚡ Existing PCs — 1-Click Update</span>
+            <span class="pill ok" data-i18n="dlUpdTag">Keeps All Settings</span>
           </div>
-          <p class="dl-desc" style="margin-top:6px;">
-            下载后直接双击运行：自动找到你现有的 <code>t3-gdrive-sync</code> 或 <code>t3-loom</code> 文件夹，
-            校验 SHA-256 并备份旧代码，<strong>只替换程序文件</strong>，你的偏好设定、<code>rclone.conf</code> 与所有密钥 100% 原封不动！
-            升级到 v1.1.0 后，以后直接在 App 内点击即可自动更新。
+          <p class="dl-desc" style="margin-top:6px;" id="dlUpdDesc">
+            Download and double-click: auto-locates your existing <code>t3-gdrive-sync</code> or <code>t3-loom</code> folder, verifies SHA-256, backs up old files,
+            and replaces <strong>only allowlisted program files</strong>. Your preferences, <code>rclone.conf</code>, and secrets stay 100% untouched.
+            Future updates can be triggered directly inside the app!
           </p>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;">
-          <a class="btn primary" id="btnDownloadUpdater" href="./Update-T3-Loom.bat" download="Update-T3-Loom.bat">⬇️ 下载 Update-T3-Loom.bat</a>
-          <div class="dl-meta" id="updaterMeta">更新包体积：加载中...</div>
+          <a class="btn primary" id="btnDownloadUpdater" href="./Update-T3-Loom.bat" download="Update-T3-Loom.bat" data-i18n="dlUpdBtn">⬇️ Download Update-T3-Loom.bat</a>
+          <div class="dl-meta" id="updaterMeta">Loading...</div>
         </div>
       </div>
 
       <div class="dl-card">
         <div>
           <div class="dl-title">
-            <span>📦 新电脑完整安装包</span>
-            <span class="pill">首次安装</span>
+            <span data-i18n="dlFullTitle">📦 New PCs — Full Package</span>
+            <span class="pill" data-i18n="dlFullTag">Fresh Install</span>
           </div>
-          <p class="dl-desc" style="margin-top:6px;">
-            包含完整程序与默认配置，解压到任意目录后双击 <code>T3-Loom.bat</code> 即可运行。
-            选择「本地同步文件夹」或「Cloudflare R2 / S3」时<strong>完全无需安装 rclone</strong>，也无需配置 Google OAuth！
+          <p class="dl-desc" style="margin-top:6px;" id="dlFullDesc">
+            Includes all program files and default templates. Extract anywhere and double-click <code>T3-Loom.bat</code>.
+            Choose <strong>Local Sync Folder</strong> or <strong>Cloudflare R2 / S3</strong> to run with <strong>zero rclone</strong> and zero Google OAuth setup!
           </p>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;">
-          <a class="btn" id="btnDownloadFull" href="./releases/t3-loom-v1.1.0-full.zip" download>📦 下载完整版 ZIP</a>
-          <div class="dl-meta" id="fullMeta">完整包体积：加载中...</div>
+          <a class="btn" id="btnDownloadFull" href="./releases/t3-loom-v1.2.0-full.zip" download>📦 Download Full ZIP</a>
+          <div class="dl-meta" id="fullMeta">Loading...</div>
         </div>
       </div>
     </div>
 
     <!-- 1-Line PowerShell Quick Update -->
     <div>
-      <div style="font-size:12.5px;color:var(--muted);margin-bottom:6px;">或者直接在 PowerShell 中运行一行命令完成原地更新（同样 100% 保留设定）：</div>
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:6px;" data-i18n="psHint">Or run this 1-line PowerShell command for an instant in-place update (100% preserves settings):</div>
       <div class="cmd-box">
         <code id="psOneLiner">irm https://t3-loom.pages.dev/update.ps1 | iex</code>
-        <button class="btn small" onclick="copyText(document.getElementById('psOneLiner').textContent, '已复制 PowerShell 更新命令')">📋 复制命令</button>
+        <button class="btn small" onclick="copyPsCmd()" data-i18n="copyCmdBtn">📋 Copy Command</button>
       </div>
     </div>
   </section>
@@ -299,21 +316,21 @@
   <!-- 3 Backends -->
   <section class="card">
     <div class="card-head">
-      <div class="card-title">☁️ 三大存储后端，总有一款免折腾</div>
-      <span class="pill ok">App 设定页随时一键切换</span>
+      <div class="card-title" data-i18n="backendsTitle">☁️ 3 Storage Backends — Pick the Easiest One</div>
+      <span class="pill ok" data-i18n="backendsTag">Switch anytime in App Settings</span>
     </div>
     <div class="grid-3">
       <div class="mini-card">
-        <h3><span>📁 本地同步文件夹</span><span class="pill ok">免 rclone</span></h3>
-        <p>直接对接 Windows 自带的 OneDrive、Dropbox、Syncthing、iCloud 或 NAS / U 盘。无需注册任何 API，T3 Loom 负责安全合并 SQLite，网盘客户端负责默默同步。</p>
+        <h3><span data-i18n="bLocalTitle">📁 Local Sync Folder</span><span class="pill ok" data-i18n="noRcloneTag">No rclone</span></h3>
+        <p data-i18n="bLocalDesc">Sync directly into OneDrive, Dropbox, Syncthing, iCloud, NAS, or USB. Zero API keys needed — T3 Loom safely merges SQLite while your cloud drive moves files.</p>
       </div>
       <div class="mini-card">
-        <h3><span>☁️ Cloudflare R2 / S3</span><span class="pill ok">免 rclone</span></h3>
-        <p>纯 Node.js 内置 AWS SigV4 协议，无需第三方依赖。Cloudflare R2 免费提供 10GB 存储与零出口流量费，密钥单独保存在 <code>~/.t3/sync-secrets.json</code>。</p>
+        <h3><span>☁️ Cloudflare R2 / S3</span><span class="pill ok" data-i18n="noRcloneTag">No rclone</span></h3>
+        <p id="bS3Desc">Built-in Node.js AWS SigV4 client with zero npm dependencies. Cloudflare R2 gives 10 GB free with zero egress fees; secrets stay isolated in <code>~/.t3/sync-secrets.json</code>.</p>
       </div>
       <div class="mini-card">
         <h3><span>🟢 Google Drive</span><span class="pill">rclone</span></h3>
-        <p>完整保留原有 rclone + Google Drive 方案，升级后自动继承你的 <code>t3-sync-ui-prefs.json</code> 与 <code>rclone.conf</code>，老用户零感知无缝衔接。</p>
+        <p id="bGDriveDesc">100% backwards-compatible with existing <code>rclone.conf</code> &amp; <code>t3-sync-ui-prefs.json</code> setups — existing users upgrade smoothly with zero reconfiguration.</p>
       </div>
     </div>
   </section>
@@ -321,27 +338,32 @@
   <!-- Changelog -->
   <section class="card">
     <div class="card-head">
-      <div class="card-title" id="changelogTitle">✨ 最新版本更新说明</div>
-      <a class="btn small" href="./manifest.json" target="_blank" rel="noopener">查看 manifest.json ↗</a>
+      <div class="card-title" id="changelogTitle">✨ Latest Release Notes</div>
+      <a class="btn small" href="./manifest.json" target="_blank" rel="noopener" data-i18n="viewManifest">View manifest.json ↗</a>
     </div>
     <ul class="changelog" id="changelogList">
-      <li>正在加载最新版本更新日志...</li>
+      <li>Loading release notes...</li>
     </ul>
   </section>
 
   <!-- SHA-256 Verification -->
   <section class="card">
     <div class="card-head">
-      <div class="card-title">🛡️ 校验指纹（SHA-256）</div>
-      <span class="pill">公开构建 · 绝不含个人配置与密钥</span>
+      <div class="card-title" data-i18n="shaTitle">🛡️ SHA-256 Checksums</div>
+      <span class="pill" data-i18n="shaBadge">Public Build · Zero Personal Secrets</span>
     </div>
     <div style="overflow-x:auto;">
       <table class="sha-table">
         <thead>
-          <tr><th>文件</th><th>大小</th><th>SHA-256 校验值</th><th>操作</th></tr>
+          <tr>
+            <th data-i18n="thFile">File</th>
+            <th data-i18n="thSize">Size</th>
+            <th data-i18n="thSha">SHA-256</th>
+            <th data-i18n="thAction">Action</th>
+          </tr>
         </thead>
         <tbody id="shaBody">
-          <tr><td colspan="4" style="color:var(--muted)">正在加载校验信息...</td></tr>
+          <tr><td colspan="4" style="color:var(--muted)">Loading...</td></tr>
         </tbody>
       </table>
     </div>
@@ -350,7 +372,7 @@
   <!-- Release History -->
   <section class="card" id="historyCard" style="display:none">
     <div class="card-head">
-      <div class="card-title">🗂️ 历史版本记录</div>
+      <div class="card-title" data-i18n="historyTitle">🗂️ Release History</div>
     </div>
     <div id="historyList" style="display:flex;flex-direction:column;gap:10px;"></div>
   </section>
@@ -363,6 +385,99 @@
 <div class="toast" id="toast"></div>
 
 <script>
+  const SITE_I18N = {
+    en: {
+      pageTitle: "T3 Loom ✦ Multi-PC Sync & Update Hub",
+      brandSub: "Multi-PC Sync for T3 Code · Smart Fork Merge · Zero-Config-Loss Updates",
+      repoBtn: "GitHub ↗",
+      badgeSha: "✓ SHA-256 Verified",
+      badgeZeroLoss: "✓ Zero-Config-Loss In-Place Update",
+      datePrefix: "Released: ",
+      heroTitleHtml: "Switch smoothly between Desktop &amp; Laptop,<br/>weaving every conversation together safely",
+      heroDesc: "Zero-dependency Windows desktop app built for T3 Code: project & chat-level SQLite smart merge with fork preservation, automatic cross-PC username & drive path remapping, 6 coding agent contexts, read-only Swarm Board monitor, and 3 pluggable storage backends.",
+      dlUpdTitle: "⚡ Existing PCs — 1-Click Update",
+      dlUpdTag: "Keeps All Settings",
+      dlUpdDescHtml: "Download and double-click: auto-locates your existing <code>t3-gdrive-sync</code> or <code>t3-loom</code> folder, verifies SHA-256, backs up old code, and replaces <strong>only allowlisted program files</strong>. Your preferences, <code>rclone.conf</code>, and secrets stay 100% untouched. Future updates run right inside the app!",
+      dlUpdBtn: "⬇️ Download Update-T3-Loom.bat",
+      dlFullTitle: "📦 New PCs — Full Package",
+      dlFullTag: "Fresh Install",
+      dlFullDescHtml: "Includes all program files and default templates. Extract anywhere and double-click <code>T3-Loom.bat</code>. Choose <strong>Local Sync Folder</strong> or <strong>Cloudflare R2 / S3</strong> to run with <strong>zero rclone</strong> and zero Google OAuth setup!",
+      dlFullBtn: (v) => `📦 Download Full v${v} ZIP`,
+      updMeta: (fn, sz, n) => `Bundle ${fn} · ${sz} · ${n} allowlisted program files`,
+      psHint: "Or run this 1-line PowerShell command for an instant in-place update (100% preserves settings):",
+      copyCmdBtn: "📋 Copy Command",
+      copiedCmd: "Copied PowerShell update command",
+      copiedSha: "Copied SHA-256 checksum",
+      backendsTitle: "☁️ 3 Storage Backends — Pick the Easiest One",
+      backendsTag: "Switch anytime in App Settings",
+      bLocalTitle: "📁 Local Sync Folder",
+      noRcloneTag: "No rclone",
+      bLocalDesc: "Sync directly into OneDrive, Dropbox, Syncthing, iCloud, NAS, or USB. Zero API keys needed — T3 Loom safely merges SQLite while your cloud drive moves files.",
+      bS3DescHtml: "Built-in Node.js AWS SigV4 client with zero npm dependencies. Cloudflare R2 gives 10 GB free with zero egress fees; secrets stay isolated in <code>~/.t3/sync-secrets.json</code>.",
+      bGDriveDescHtml: "100% backwards-compatible with existing <code>rclone.conf</code> &amp; <code>t3-sync-ui-prefs.json</code> setups — existing users upgrade smoothly with zero reconfiguration.",
+      changelogTitle: (v) => `✨ What's New in v${v}`,
+      viewManifest: "View manifest.json ↗",
+      shaTitle: "🛡️ SHA-256 Checksums",
+      shaBadge: "Public Build · Zero Personal Secrets",
+      thFile: "File", thSize: "Size", thSha: "SHA-256", thAction: "Action",
+      copyBtn: "Copy",
+      historyTitle: "🗂️ Release History",
+      fallbackNote: "Stability and performance improvements",
+      errManifest: (msg) => `Unable to load manifest.json: ${msg}`,
+    },
+    zh: {
+      pageTitle: "T3 Loom ✦ 多电脑安全同步与更新中心",
+      brandSub: "T3 Code 跨电脑安全同步 · 智能分叉合并 · 零配置丢失更新",
+      repoBtn: "GitHub 仓库 ↗",
+      badgeSha: "✓ SHA-256 严格校验",
+      badgeZeroLoss: "✓ 零配置丢失原地更新",
+      datePrefix: "发布日期：",
+      heroTitleHtml: "台式机与笔记本无缝切换，<br/>像织布一样安全合并每一次对话",
+      heroDesc: "纯零依赖 Windows 桌面工具，专为 T3 Code 打造：支持 SQLite 项目/聊天级智能合并与真分叉双留、跨机用户名与盘符自动重写、6 大 Coding Agent 上下文同步、Swarm 实时看板监看，以及三大存储后端自由切换。",
+      dlUpdTitle: "⚡ 老电脑一键更新（保留全部设定）",
+      dlUpdTag: "推荐已有安装",
+      dlUpdDescHtml: "下载后直接双击运行：自动找到你现有的 <code>t3-gdrive-sync</code> 或 <code>t3-loom</code> 文件夹，校验 SHA-256 并备份旧代码，<strong>只替换程序文件</strong>，你的偏好设定、<code>rclone.conf</code> 与所有密钥 100% 原封不动！升级后可在 App 内直接一键自动更新。",
+      dlUpdBtn: "⬇️ 下载 Update-T3-Loom.bat",
+      dlFullTitle: "📦 新电脑完整安装包",
+      dlFullTag: "首次安装",
+      dlFullDescHtml: "包含完整程序与默认配置，解压到任意目录后双击 <code>T3-Loom.bat</code> 即可运行。选择「本地同步文件夹」或「Cloudflare R2 / S3」时<strong>完全无需安装 rclone</strong>，也无需配置 Google OAuth！",
+      dlFullBtn: (v) => `📦 下载完整版 v${v} ZIP`,
+      updMeta: (fn, sz, n) => `更新包 ${fn} · ${sz} · 仅含 ${n} 个白名单程序文件`,
+      psHint: "或者直接在 PowerShell 中运行一行命令完成原地更新（同样 100% 保留设定）：",
+      copyCmdBtn: "📋 复制命令",
+      copiedCmd: "已复制 PowerShell 更新命令",
+      copiedSha: "已复制 SHA-256 校验值",
+      backendsTitle: "☁️ 三大存储后端，总有一款免折腾",
+      backendsTag: "App 设定页随时一键切换",
+      bLocalTitle: "📁 本地同步文件夹",
+      noRcloneTag: "免 rclone",
+      bLocalDesc: "直接对接 Windows 自带的 OneDrive、Dropbox、Syncthing、iCloud 或 NAS / U 盘。无需注册任何 API，T3 Loom 负责安全合并 SQLite，网盘客户端负责默默同步。",
+      bS3DescHtml: "纯 Node.js 内置 AWS SigV4 协议，无需第三方依赖。Cloudflare R2 免费提供 10GB 存储与零出口流量费，密钥单独保存在 <code>~/.t3/sync-secrets.json</code>。",
+      bGDriveDescHtml: "完整保留原有 rclone + Google Drive 方案，升级后自动继承你的 <code>t3-sync-ui-prefs.json</code> 与 <code>rclone.conf</code>，老用户零感知无缝衔接。",
+      changelogTitle: (v) => `✨ v${v} 更新说明`,
+      viewManifest: "查看 manifest.json ↗",
+      shaTitle: "🛡️ 校验指纹（SHA-256）",
+      shaBadge: "公开构建 · 绝不含个人配置与密钥",
+      thFile: "文件", thSize: "大小", thSha: "SHA-256 校验值", thAction: "操作",
+      copyBtn: "复制",
+      historyTitle: "🗂️ 历史版本记录",
+      fallbackNote: "稳定性与性能优化",
+      errManifest: (msg) => `暂时无法读取 manifest.json：${msg}`,
+    },
+  };
+
+  let siteLang = "en";
+  let cachedManifest = null;
+
+  function detectInitialLang() {
+    try {
+      const saved = localStorage.getItem("t3-loom-site-lang");
+      if (saved === "en" || saved === "zh") return saved;
+    } catch {}
+    const nav = String(navigator.language || "").toLowerCase();
+    return nav.startsWith("zh") ? "zh" : "en";
+  }
+
   function showToast(msg) {
     const el = document.getElementById("toast");
     el.textContent = msg;
@@ -381,7 +496,7 @@
 
   function copyText(text, toastMsg) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => showToast(toastMsg || "已复制"));
+      navigator.clipboard.writeText(text).then(() => showToast(toastMsg || "Copied"));
     } else {
       const ta = document.createElement("textarea");
       ta.value = text;
@@ -389,8 +504,12 @@
       ta.select();
       document.execCommand("copy");
       ta.remove();
-      showToast(toastMsg || "已复制");
+      showToast(toastMsg || "Copied");
     }
+  }
+
+  function copyPsCmd() {
+    copyText(document.getElementById("psOneLiner").textContent, SITE_I18N[siteLang].copiedCmd);
   }
 
   function fmtSize(bytes) {
@@ -404,72 +523,113 @@
     return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
+  function setSiteLang(lang) {
+    siteLang = lang === "zh" ? "zh" : "en";
+    document.documentElement.lang = siteLang === "zh" ? "zh-CN" : "en";
+    try { localStorage.setItem("t3-loom-site-lang", siteLang); } catch {}
+    document.getElementById("btnLangEn").classList.toggle("active", siteLang === "en");
+    document.getElementById("btnLangZh").classList.toggle("active", siteLang === "zh");
+
+    const t = SITE_I18N[siteLang];
+    document.title = t.pageTitle;
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const k = el.getAttribute("data-i18n");
+      if (typeof t[k] === "string") el.textContent = t[k];
+    });
+    document.getElementById("heroTitle").innerHTML = t.heroTitleHtml;
+    document.getElementById("dlUpdDesc").innerHTML = t.dlUpdDescHtml;
+    document.getElementById("dlFullDesc").innerHTML = t.dlFullDescHtml;
+    document.getElementById("bS3Desc").innerHTML = t.bS3DescHtml;
+    document.getElementById("bGDriveDesc").innerHTML = t.bGDriveDescHtml;
+
+    if (cachedManifest) renderManifest(cachedManifest);
+  }
+
+  function pickChangelog(obj) {
+    if (siteLang === "en" && Array.isArray(obj.changelogEn) && obj.changelogEn.length > 0) {
+      return obj.changelogEn;
+    }
+    if (Array.isArray(obj.changelog) && obj.changelog.length > 0) {
+      return obj.changelog;
+    }
+    return [SITE_I18N[siteLang].fallbackNote];
+  }
+
+  function renderManifest(m) {
+    const t = SITE_I18N[siteLang];
+    document.getElementById("verPill").textContent = "v" + m.version;
+    document.getElementById("datePill").textContent = t.datePrefix + (m.releaseDate || "-");
+    if (m.repoUrl) {
+      document.getElementById("repoLink").href = m.repoUrl;
+      document.getElementById("footerRepo").href = m.repoUrl;
+    }
+    if (m.websiteUrl) {
+      document.getElementById("psOneLiner").textContent = `irm ${m.websiteUrl.replace(/\/+$/, "")}/update.ps1 | iex`;
+    }
+
+    if (m.updaterScript && m.updaterScript.url) {
+      const a = document.getElementById("btnDownloadUpdater");
+      a.href = m.updaterScript.url;
+      a.download = m.updaterScript.filename || "Update-T3-Loom.bat";
+    }
+    if (m.updatePackage) {
+      document.getElementById("updaterMeta").textContent = t.updMeta(
+        m.updatePackage.filename,
+        fmtSize(m.updatePackage.sizeBytes),
+        (m.updatePackage.files || []).length
+      );
+    }
+    if (m.fullPackage) {
+      const a = document.getElementById("btnDownloadFull");
+      a.href = m.fullPackage.url;
+      a.download = m.fullPackage.filename || `t3-loom-v${m.version}-full.zip`;
+      a.textContent = t.dlFullBtn(m.version);
+      document.getElementById("fullMeta").textContent = `${m.fullPackage.filename} · ${fmtSize(m.fullPackage.sizeBytes)}`;
+    }
+
+    document.getElementById("changelogTitle").textContent = t.changelogTitle(m.version);
+    const cl = pickChangelog(m);
+    document.getElementById("changelogList").innerHTML = cl.map((item) => `<li>${esc(item)}</li>`).join("");
+
+    const rows = [];
+    if (m.updatePackage) rows.push({ name: m.updatePackage.filename, size: m.updatePackage.sizeBytes, sha: m.updatePackage.sha256, url: m.updatePackage.url });
+    if (m.fullPackage) rows.push({ name: m.fullPackage.filename, size: m.fullPackage.sizeBytes, sha: m.fullPackage.sha256, url: m.fullPackage.url });
+    if (m.updaterScript) rows.push({ name: m.updaterScript.filename, size: m.updaterScript.sizeBytes, sha: m.updaterScript.sha256, url: m.updaterScript.url });
+    document.getElementById("shaBody").innerHTML = rows.map((r) => `
+      <tr>
+        <td><a href="${esc(r.url)}" download style="color:var(--accent);text-decoration:none;font-weight:700;">${esc(r.name)}</a></td>
+        <td>${fmtSize(r.size)}</td>
+        <td class="sha-hash">${esc(r.sha || "-")}</td>
+        <td><button class="btn small" onclick="copyText('${esc(r.sha || "")}', SITE_I18N[siteLang].copiedSha)">${esc(t.copyBtn)}</button></td>
+      </tr>
+    `).join("");
+
+    if (Array.isArray(m.history) && m.history.length > 0) {
+      document.getElementById("historyCard").style.display = "flex";
+      document.getElementById("historyList").innerHTML = m.history.map((h) => `
+        <div class="mini-card">
+          <h3><span>v${esc(h.version)}</span><span class="pill">${esc(h.releaseDate || "")}</span></h3>
+          <ul class="changelog">${pickChangelog(h).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        </div>
+      `).join("");
+    }
+  }
+
   try {
     applyTheme(localStorage.getItem("t3-loom-site-theme") || "berry-dark");
   } catch {
     applyTheme("berry-dark");
   }
+  setSiteLang(detectInitialLang());
 
   async function loadManifest() {
     try {
       const resp = await fetch("./manifest.json", { cache: "no-store" });
       if (!resp.ok) throw new Error("HTTP " + resp.status);
-      const m = await resp.json();
-
-      document.getElementById("verPill").textContent = "v" + m.version;
-      document.getElementById("datePill").textContent = "发布日期：" + (m.releaseDate || "-");
-      if (m.repoUrl) {
-        document.getElementById("repoLink").href = m.repoUrl;
-        document.getElementById("footerRepo").href = m.repoUrl;
-      }
-      if (m.websiteUrl) {
-        document.getElementById("psOneLiner").textContent = `irm ${m.websiteUrl.replace(/\/+$/, "")}/update.ps1 | iex`;
-      }
-
-      if (m.updaterScript && m.updaterScript.url) {
-        const a = document.getElementById("btnDownloadUpdater");
-        a.href = m.updaterScript.url;
-        a.download = m.updaterScript.filename || "Update-T3-Loom.bat";
-      }
-      if (m.updatePackage) {
-        document.getElementById("updaterMeta").textContent = `更新包 ${m.updatePackage.filename} · ${fmtSize(m.updatePackage.sizeBytes)} · 仅含 ${(m.updatePackage.files || []).length} 个白名单程序文件`;
-      }
-      if (m.fullPackage) {
-        const a = document.getElementById("btnDownloadFull");
-        a.href = m.fullPackage.url;
-        a.download = m.fullPackage.filename || `t3-loom-v${m.version}-full.zip`;
-        a.textContent = `📦 下载完整版 v${m.version} ZIP`;
-        document.getElementById("fullMeta").textContent = `${m.fullPackage.filename} · ${fmtSize(m.fullPackage.sizeBytes)}`;
-      }
-
-      document.getElementById("changelogTitle").textContent = `✨ v${m.version} 更新说明`;
-      const cl = Array.isArray(m.changelog) && m.changelog.length ? m.changelog : ["稳定性与性能优化"];
-      document.getElementById("changelogList").innerHTML = cl.map((item) => `<li>${esc(item)}</li>`).join("");
-
-      const rows = [];
-      if (m.updatePackage) rows.push({ name: m.updatePackage.filename, size: m.updatePackage.sizeBytes, sha: m.updatePackage.sha256, url: m.updatePackage.url });
-      if (m.fullPackage) rows.push({ name: m.fullPackage.filename, size: m.fullPackage.sizeBytes, sha: m.fullPackage.sha256, url: m.fullPackage.url });
-      if (m.updaterScript) rows.push({ name: m.updaterScript.filename, size: m.updaterScript.sizeBytes, sha: m.updaterScript.sha256, url: m.updaterScript.url });
-      document.getElementById("shaBody").innerHTML = rows.map((r) => `
-        <tr>
-          <td><a href="${esc(r.url)}" download style="color:var(--accent);text-decoration:none;font-weight:700;">${esc(r.name)}</a></td>
-          <td>${fmtSize(r.size)}</td>
-          <td class="sha-hash">${esc(r.sha || "-")}</td>
-          <td><button class="btn small" onclick="copyText('${esc(r.sha || "")}', '已复制 SHA-256')">复制</button></td>
-        </tr>
-      `).join("");
-
-      if (Array.isArray(m.history) && m.history.length > 0) {
-        document.getElementById("historyCard").style.display = "flex";
-        document.getElementById("historyList").innerHTML = m.history.map((h) => `
-          <div class="mini-card">
-            <h3><span>v${esc(h.version)}</span><span class="pill">${esc(h.releaseDate || "")}</span></h3>
-            <ul class="changelog">${(h.changelog || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
-          </div>
-        `).join("");
-      }
+      cachedManifest = await resp.json();
+      renderManifest(cachedManifest);
     } catch (err) {
-      document.getElementById("changelogList").innerHTML = `<li>暂时无法读取 manifest.json：${esc(err.message)}</li>`;
+      document.getElementById("changelogList").innerHTML = `<li>${esc(SITE_I18N[siteLang].errManifest(err.message))}</li>`;
     }
   }
 
