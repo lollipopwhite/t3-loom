@@ -4,6 +4,9 @@
   <a href="#english">English</a> • <a href="#简体中文">简体中文</a> • <a href="https://t3-loom.pages.dev">Download &amp; Update Hub</a>
 </p>
 
+> 🤖 **Made with AI**: This project (desktop app, sync engine, update website, and documentation) was designed and built collaboratively with AI assistance.  
+> 🤖 **AI 声明**：本项目（桌面客户端、同步合并引擎、更新网站与文档）由作者与 AI 协作开发完成。
+
 ---
 
 <a id="english"></a>
