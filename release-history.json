@@ -1,0 +1,12 @@
+[
+  {
+    "version": "1.1.0",
+    "releaseDate": "2026-12-28",
+    "changelog": [
+      "全新多后端存储架构：支持 本地同步目录（OneDrive/Dropbox/Syncthing/NAS 零配置）、Cloudflare R2 / S3（纯内置 SigV4 零依赖）、以及 Google Drive（rclone 100% 向下兼容）",
+      "内置在线自动检查更新 & 一键原地热更新重启（SHA-256 严格校验 + 自动备份旧代码 + 100% 保留所有本地设定与密钥）",
+      "适配 T3 Code v164：MERGE 时自动合并同名线程分组（Thread Group 去重），并清理 ordinal_buckets 计数表",
+      "Scratch 归档同步全面兼容三大后端，并静默处理首次推送时的 manifest 探测日志"
+    ]
+  }
+]

@@ -1,0 +1,17 @@
+# Strictly ignore all personal secrets, preferences, local databases, and build artifacts
+client_secret_*.json
+*secret*.json
+*token*.json
+rclone.conf
+t3-sync-ui-prefs.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+_update-backups/
+sync-backups/
+node_modules/
+.wrangler/
+dist/
+site/
+.DS_Store
+Thumbs.db

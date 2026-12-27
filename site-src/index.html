@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="berry-dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>T3 Loom ✦ 多电脑安全同步与更新中心</title>
+<meta name="description" content="T3 Loom — 专为 T3 Code 打造的多后端（本地同步文件夹 / Cloudflare R2 / Google Drive）跨电脑同步桌面工具，支持 SQLite 智能合并、分叉双留、Swarm 看板监看与零配置丢失在线热更新。" />
+<style>
+  /* 6 Ultra-Low-Saturation Cute Morandi Themes — Identical Palette to T3 Loom Desktop App */
+  :root[data-theme="sakura-light"] {
+    --bg: #f8f5f6; --bg-dot: rgba(168, 126, 138, 0.22);
+    --surface: rgba(254, 252, 252, 0.92); --surface-2: #f3ecee;
+    --border: #e8dde0; --border-strong: #d8c6cc;
+    --text: #4a3f43; --muted: #8f8085;
+    --accent: #bf8f9d; --accent-hover: #b17f8e; --accent-soft: rgba(191, 143, 157, 0.14);
+    --merge-grad: linear-gradient(135deg, #bf8f9d, #a695b5); --btn-text: #fdfbfc;
+    --green: #799e8d; --green-bg: rgba(121, 158, 141, 0.12);
+    --purple: #9c8ca8; --purple-bg: rgba(156, 140, 168, 0.13);
+    --code-bg: #f4eef0; --shadow: 0 8px 26px rgba(130, 102, 111, 0.07);
+  }
+  :root[data-theme="matcha-light"] {
+    --bg: #f5f7f4; --bg-dot: rgba(126, 148, 133, 0.22);
+    --surface: rgba(252, 253, 252, 0.92); --surface-2: #ecf0eb;
+    --border: #dfe5de; --border-strong: #c8d2c7;
+    --text: #3d4640; --muted: #7f8c83;
+    --accent: #859e8d; --accent-hover: #748f7d; --accent-soft: rgba(133, 158, 141, 0.14);
+    --merge-grad: linear-gradient(135deg, #859e8d, #849ba8); --btn-text: #fcfdfb;
+    --green: #769b86; --green-bg: rgba(118, 155, 134, 0.12);
+    --purple: #938ca8; --purple-bg: rgba(147, 140, 168, 0.13);
+    --code-bg: #eef2ed; --shadow: 0 8px 26px rgba(96, 117, 103, 0.07);
+  }
+  :root[data-theme="cloud-light"] {
+    --bg: #f5f6f9; --bg-dot: rgba(130, 145, 173, 0.22);
+    --surface: rgba(252, 253, 255, 0.92); --surface-2: #eceff5;
+    --border: #dfe4ee; --border-strong: #c6cfe0;
+    --text: #3c4352; --muted: #7f899c;
+    --accent: #879ab8; --accent-hover: #768aa9; --accent-soft: rgba(135, 154, 184, 0.14);
+    --merge-grad: linear-gradient(135deg, #879ab8, #9f92b5); --btn-text: #fbfcff;
+    --green: #769c90; --green-bg: rgba(118, 156, 144, 0.12);
+    --purple: #968ca8; --purple-bg: rgba(150, 140, 168, 0.13);
+    --code-bg: #eef1f7; --shadow: 0 8px 26px rgba(99, 113, 140, 0.07);
+  }
+  :root[data-theme="berry-dark"] {
+    --bg: #1c191b; --bg-dot: rgba(196, 160, 172, 0.16);
+    --surface: rgba(36, 32, 35, 0.92); --surface-2: #2d272b;
+    --border: #3c3439; --border-strong: #51454d;
+    --text: #eae2e5; --muted: #a19398;
+    --accent: #be91a0; --accent-hover: #c99ead; --accent-soft: rgba(190, 145, 160, 0.14);
+    --merge-grad: linear-gradient(135deg, #be91a0, #a796b8); --btn-text: #1c1719;
+    --green: #8cb09f; --green-bg: rgba(140, 176, 159, 0.13);
+    --purple: #ae9ebd; --purple-bg: rgba(174, 158, 189, 0.14);
+    --code-bg: #161315; --shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  }
+  :root[data-theme="sage-dark"] {
+    --bg: #181c1a; --bg-dot: rgba(154, 181, 165, 0.16);
+    --surface: rgba(31, 36, 33, 0.92); --surface-2: #272e2a;
+    --border: #353f39; --border-strong: #48544d;
+    --text: #e3eae6; --muted: #93a198;
+    --accent: #8ea999; --accent-hover: #9db8a8; --accent-soft: rgba(142, 169, 153, 0.14);
+    --merge-grad: linear-gradient(135deg, #8ea999, #8fa6b5); --btn-text: #161c18;
+    --green: #8fb29d; --green-bg: rgba(143, 178, 157, 0.13);
+    --purple: #a79eb8; --purple-bg: rgba(167, 158, 184, 0.14);
+    --code-bg: #131715; --shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  }
+  :root[data-theme="blueberry-dark"] {
+    --bg: #171a21; --bg-dot: rgba(156, 171, 199, 0.16);
+    --surface: rgba(31, 35, 45, 0.92); --surface-2: #272c38;
+    --border: #353c4c; --border-strong: #495266;
+    --text: #e4e8f0; --muted: #939cad;
+    --accent: #93a4c2; --accent-hover: #a2b2cf; --accent-soft: rgba(147, 164, 194, 0.14);
+    --merge-grad: linear-gradient(135deg, #93a4c2, #a99bc2); --btn-text: #151922;
+    --green: #8cb2a3; --green-bg: rgba(140, 178, 163, 0.13);
+    --purple: #ab9ec2; --purple-bg: rgba(171, 158, 194, 0.14);
+    --code-bg: #12151c; --shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    min-height: 100%;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+    color: var(--text);
+    background-color: var(--bg);
+    background-image: radial-gradient(var(--bg-dot) 1px, transparent 1px);
+    background-size: 20px 20px;
+    background-attachment: fixed;
+    line-height: 1.6;
+  }
+
+  .wrap { max-width: 960px; margin: 0 auto; padding: 28px 20px 56px; display: flex; flex-direction: column; gap: 18px; }
+
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: var(--surface); backdrop-filter: blur(8px);
+    border: 1px solid var(--border); border-radius: 18px; padding: 14px 18px; box-shadow: var(--shadow);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 42px; height: 42px; border-radius: 14px; background: var(--merge-grad);
+    display: grid; place-items: center; font-weight: 800; font-size: 16px; color: var(--btn-text);
+    box-shadow: 0 4px 14px var(--accent-soft);
+  }
+  .brand h1 { font-size: 18px; font-weight: 800; letter-spacing: -0.2px; display: flex; align-items: center; gap: 8px; }
+  .brand .sub { font-size: 12px; color: var(--muted); }
+  .top-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+  .theme-bar {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    padding: 5px 9px; border-radius: 999px;
+  }
+  .theme-sep { width: 1px; height: 14px; background: var(--border-strong); margin: 0 2px; }
+  .swatch {
+    width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent;
+    cursor: pointer; padding: 0; display: grid; place-items: center; font-size: 11px;
+    transition: transform 0.15s ease, border-color 0.15s ease;
+  }
+  .swatch:hover { transform: scale(1.16); }
+  .swatch.active { border-color: var(--text); transform: scale(1.14); }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 700; padding: 3px 10px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent);
+    font-family: "Cascadia Mono", Consolas, monospace;
+  }
+  .pill.ok { background: var(--green-bg); color: var(--green); }
+  .pill.purple { background: var(--purple-bg); color: var(--purple); }
+
+  .card {
+    background: var(--surface); backdrop-filter: blur(8px);
+    border: 1px solid var(--border); border-radius: 18px;
+    padding: 20px 22px; box-shadow: var(--shadow);
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .hero { text-align: left; gap: 16px; }
+  .hero h2 { font-size: 26px; font-weight: 800; letter-spacing: -0.4px; line-height: 1.3; }
+  .hero p { font-size: 14px; color: var(--muted); max-width: 720px; }
+  .hero-badges { display: flex; flex-wrap: wrap; gap: 8px; }
+
+  .dl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .dl-card {
+    display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
+    background: var(--surface-2); border: 1.5px solid var(--border); border-radius: 15px;
+    padding: 18px; transition: border-color 0.18s ease, transform 0.18s ease;
+  }
+  .dl-card.featured { border-color: var(--accent); background: linear-gradient(160deg, var(--accent-soft), var(--surface-2)); }
+  .dl-card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
+  .dl-title { font-size: 15.5px; font-weight: 800; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .dl-desc { font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+  .dl-meta { font-size: 11.5px; color: var(--muted); font-family: "Cascadia Mono", Consolas, monospace; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    text-decoration: none; cursor: pointer; font-weight: 700; font-size: 13.5px;
+    padding: 11px 16px; border-radius: 12px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); transition: all 0.16s ease;
+  }
+  .btn:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .btn.primary { background: var(--merge-grad); color: var(--btn-text); border-color: transparent; box-shadow: 0 5px 16px var(--accent-soft); }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.small { font-size: 12px; padding: 6px 12px; border-radius: 10px; }
+
+  .cmd-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 12px;
+    padding: 11px 14px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12.5px;
+  }
+  .cmd-box code { color: var(--text); word-break: break-all; }
+
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .mini-card {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 14px;
+    padding: 15px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .mini-card h3 { font-size: 14px; font-weight: 800; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .mini-card p { font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .card-title { font-size: 15.5px; font-weight: 800; }
+
+  ul.changelog { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+  ul.changelog li {
+    position: relative; padding-left: 18px; font-size: 13.5px; color: var(--text);
+  }
+  ul.changelog li::before {
+    content: "✦"; position: absolute; left: 0; color: var(--accent); font-size: 12px;
+  }
+
+  .sha-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .sha-table th, .sha-table td {
+    text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border);
+  }
+  .sha-table th { color: var(--muted); font-weight: 700; }
+  .sha-hash { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; color: var(--muted); word-break: break-all; }
+
+  .footer { text-align: center; font-size: 12px; color: var(--muted); padding-top: 8px; }
+  .footer a { color: var(--accent); text-decoration: none; }
+  .footer a:hover { text-decoration: underline; }
+
+  .toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px);
+    background: var(--surface); border: 1px solid var(--accent); color: var(--text);
+    padding: 9px 16px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    box-shadow: var(--shadow); opacity: 0; pointer-events: none; transition: all 0.22s ease; z-index: 99;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 760px) {
+    .dl-grid, .grid-3 { grid-template-columns: 1fr; }
+    .hero h2 { font-size: 21px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- Header -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">T3</div>
+      <div>
+        <h1>T3 Loom <span class="pill" id="verPill">v1.1.0</span></h1>
+        <div class="sub">T3 Code 跨电脑安全同步 · 智能分叉合并 · 零配置丢失更新</div>
+      </div>
+    </div>
+    <div class="top-right">
+      <div class="theme-bar" title="切换低饱和莫兰迪主题">
+        <button class="swatch" data-theme-id="sakura-light" style="background:#e8cfd7" onclick="applyTheme('sakura-light')">🌸</button>
+        <button class="swatch" data-theme-id="matcha-light" style="background:#cddbd1" onclick="applyTheme('matcha-light')">🍵</button>
+        <button class="swatch" data-theme-id="cloud-light" style="background:#ced7e8" onclick="applyTheme('cloud-light')">☁️</button>
+        <span class="theme-sep"></span>
+        <button class="swatch" data-theme-id="berry-dark" style="background:#57424a" onclick="applyTheme('berry-dark')">🍓</button>
+        <button class="swatch" data-theme-id="sage-dark" style="background:#3e4d45" onclick="applyTheme('sage-dark')">🌿</button>
+        <button class="swatch" data-theme-id="blueberry-dark" style="background:#3d4559" onclick="applyTheme('blueberry-dark')">🫐</button>
+      </div>
+      <a class="btn small" id="repoLink" href="https://github.com/lollipopwhite/t3-loom" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+    </div>
+  </header>
+
+  <!-- Hero & Downloads -->
+  <section class="card hero">
+    <div class="hero-badges">
+      <span class="pill ok">✓ SHA-256 严格校验</span>
+      <span class="pill purple">✓ 零配置丢失原地更新</span>
+      <span class="pill" id="datePill">发布日期：加载中...</span>
+    </div>
+    <h2>台式机与笔记本无缝切换，<br/>像织布一样安全合并每一次对话</h2>
+    <p>
+      纯零依赖 Windows 桌面工具，专为 T3 Code 打造：支持 SQLite 项目/聊天级智能合并与真分叉双留、跨机用户名与盘符自动重写、
+      6 大 Coding Agent 上下文同步、Swarm 实时看板监看，以及三大存储后端自由切换。
+    </p>
+
+    <div class="dl-grid">
+      <div class="dl-card featured">
+        <div>
+          <div class="dl-title">
+            <span>⚡ 老电脑一键更新（保留全部设定）</span>
+            <span class="pill ok">推荐已有安装</span>
+          </div>
+          <p class="dl-desc" style="margin-top:6px;">
+            下载后直接双击运行：自动找到你现有的 <code>t3-gdrive-sync</code> 或 <code>t3-loom</code> 文件夹，
+            校验 SHA-256 并备份旧代码，<strong>只替换程序文件</strong>，你的偏好设定、<code>rclone.conf</code> 与所有密钥 100% 原封不动！
+            升级到 v1.1.0 后，以后直接在 App 内点击即可自动更新。
+          </p>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <a class="btn primary" id="btnDownloadUpdater" href="./Update-T3-Loom.bat" download="Update-T3-Loom.bat">⬇️ 下载 Update-T3-Loom.bat</a>
+          <div class="dl-meta" id="updaterMeta">更新包体积：加载中...</div>
+        </div>
+      </div>
+
+      <div class="dl-card">
+        <div>
+          <div class="dl-title">
+            <span>📦 新电脑完整安装包</span>
+            <span class="pill">首次安装</span>
+          </div>
+          <p class="dl-desc" style="margin-top:6px;">
+            包含完整程序与默认配置，解压到任意目录后双击 <code>T3-Loom.bat</code> 即可运行。
+            选择「本地同步文件夹」或「Cloudflare R2 / S3」时<strong>完全无需安装 rclone</strong>，也无需配置 Google OAuth！
+          </p>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <a class="btn" id="btnDownloadFull" href="./releases/t3-loom-v1.1.0-full.zip" download>📦 下载完整版 ZIP</a>
+          <div class="dl-meta" id="fullMeta">完整包体积：加载中...</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 1-Line PowerShell Quick Update -->
+    <div>
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:6px;">或者直接在 PowerShell 中运行一行命令完成原地更新（同样 100% 保留设定）：</div>
+      <div class="cmd-box">
+        <code id="psOneLiner">irm https://t3-loom.pages.dev/update.ps1 | iex</code>
+        <button class="btn small" onclick="copyText(document.getElementById('psOneLiner').textContent, '已复制 PowerShell 更新命令')">📋 复制命令</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 Backends -->
+  <section class="card">
+    <div class="card-head">
+      <div class="card-title">☁️ 三大存储后端，总有一款免折腾</div>
+      <span class="pill ok">App 设定页随时一键切换</span>
+    </div>
+    <div class="grid-3">
+      <div class="mini-card">
+        <h3><span>📁 本地同步文件夹</span><span class="pill ok">免 rclone</span></h3>
+        <p>直接对接 Windows 自带的 OneDrive、Dropbox、Syncthing、iCloud 或 NAS / U 盘。无需注册任何 API，T3 Loom 负责安全合并 SQLite，网盘客户端负责默默同步。</p>
+      </div>
+      <div class="mini-card">
+        <h3><span>☁️ Cloudflare R2 / S3</span><span class="pill ok">免 rclone</span></h3>
+        <p>纯 Node.js 内置 AWS SigV4 协议，无需第三方依赖。Cloudflare R2 免费提供 10GB 存储与零出口流量费，密钥单独保存在 <code>~/.t3/sync-secrets.json</code>。</p>
+      </div>
+      <div class="mini-card">
+        <h3><span>🟢 Google Drive</span><span class="pill">rclone</span></h3>
+        <p>完整保留原有 rclone + Google Drive 方案，升级后自动继承你的 <code>t3-sync-ui-prefs.json</code> 与 <code>rclone.conf</code>，老用户零感知无缝衔接。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Changelog -->
+  <section class="card">
+    <div class="card-head">
+      <div class="card-title" id="changelogTitle">✨ 最新版本更新说明</div>
+      <a class="btn small" href="./manifest.json" target="_blank" rel="noopener">查看 manifest.json ↗</a>
+    </div>
+    <ul class="changelog" id="changelogList">
+      <li>正在加载最新版本更新日志...</li>
+    </ul>
+  </section>
+
+  <!-- SHA-256 Verification -->
+  <section class="card">
+    <div class="card-head">
+      <div class="card-title">🛡️ 校验指纹（SHA-256）</div>
+      <span class="pill">公开构建 · 绝不含个人配置与密钥</span>
+    </div>
+    <div style="overflow-x:auto;">
+      <table class="sha-table">
+        <thead>
+          <tr><th>文件</th><th>大小</th><th>SHA-256 校验值</th><th>操作</th></tr>
+        </thead>
+        <tbody id="shaBody">
+          <tr><td colspan="4" style="color:var(--muted)">正在加载校验信息...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Release History -->
+  <section class="card" id="historyCard" style="display:none">
+    <div class="card-head">
+      <div class="card-title">🗂️ 历史版本记录</div>
+    </div>
+    <div id="historyList" style="display:flex;flex-direction:column;gap:10px;"></div>
+  </section>
+
+  <footer class="footer">
+    T3 Loom · Open Source on <a id="footerRepo" href="https://github.com/lollipopwhite/t3-loom" target="_blank" rel="noopener">GitHub</a> · Deployed on Cloudflare Pages
+  </footer>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("show"), 2200);
+  }
+
+  function applyTheme(id) {
+    document.documentElement.setAttribute("data-theme", id);
+    document.querySelectorAll(".swatch").forEach((b) => {
+      b.classList.toggle("active", b.dataset.themeId === id);
+    });
+    try { localStorage.setItem("t3-loom-site-theme", id); } catch {}
+  }
+
+  function copyText(text, toastMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => showToast(toastMsg || "已复制"));
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      showToast(toastMsg || "已复制");
+    }
+  }
+
+  function fmtSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return n + " B";
+    if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+    return (n / 1048576).toFixed(2) + " MB";
+  }
+
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  try {
+    applyTheme(localStorage.getItem("t3-loom-site-theme") || "berry-dark");
+  } catch {
+    applyTheme("berry-dark");
+  }
+
+  async function loadManifest() {
+    try {
+      const resp = await fetch("./manifest.json", { cache: "no-store" });
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const m = await resp.json();
+
+      document.getElementById("verPill").textContent = "v" + m.version;
+      document.getElementById("datePill").textContent = "发布日期：" + (m.releaseDate || "-");
+      if (m.repoUrl) {
+        document.getElementById("repoLink").href = m.repoUrl;
+        document.getElementById("footerRepo").href = m.repoUrl;
+      }
+      if (m.websiteUrl) {
+        document.getElementById("psOneLiner").textContent = `irm ${m.websiteUrl.replace(/\/+$/, "")}/update.ps1 | iex`;
+      }
+
+      if (m.updaterScript && m.updaterScript.url) {
+        const a = document.getElementById("btnDownloadUpdater");
+        a.href = m.updaterScript.url;
+        a.download = m.updaterScript.filename || "Update-T3-Loom.bat";
+      }
+      if (m.updatePackage) {
+        document.getElementById("updaterMeta").textContent = `更新包 ${m.updatePackage.filename} · ${fmtSize(m.updatePackage.sizeBytes)} · 仅含 ${(m.updatePackage.files || []).length} 个白名单程序文件`;
+      }
+      if (m.fullPackage) {
+        const a = document.getElementById("btnDownloadFull");
+        a.href = m.fullPackage.url;
+        a.download = m.fullPackage.filename || `t3-loom-v${m.version}-full.zip`;
+        a.textContent = `📦 下载完整版 v${m.version} ZIP`;
+        document.getElementById("fullMeta").textContent = `${m.fullPackage.filename} · ${fmtSize(m.fullPackage.sizeBytes)}`;
+      }
+
+      document.getElementById("changelogTitle").textContent = `✨ v${m.version} 更新说明`;
+      const cl = Array.isArray(m.changelog) && m.changelog.length ? m.changelog : ["稳定性与性能优化"];
+      document.getElementById("changelogList").innerHTML = cl.map((item) => `<li>${esc(item)}</li>`).join("");
+
+      const rows = [];
+      if (m.updatePackage) rows.push({ name: m.updatePackage.filename, size: m.updatePackage.sizeBytes, sha: m.updatePackage.sha256, url: m.updatePackage.url });
+      if (m.fullPackage) rows.push({ name: m.fullPackage.filename, size: m.fullPackage.sizeBytes, sha: m.fullPackage.sha256, url: m.fullPackage.url });
+      if (m.updaterScript) rows.push({ name: m.updaterScript.filename, size: m.updaterScript.sizeBytes, sha: m.updaterScript.sha256, url: m.updaterScript.url });
+      document.getElementById("shaBody").innerHTML = rows.map((r) => `
+        <tr>
+          <td><a href="${esc(r.url)}" download style="color:var(--accent);text-decoration:none;font-weight:700;">${esc(r.name)}</a></td>
+          <td>${fmtSize(r.size)}</td>
+          <td class="sha-hash">${esc(r.sha || "-")}</td>
+          <td><button class="btn small" onclick="copyText('${esc(r.sha || "")}', '已复制 SHA-256')">复制</button></td>
+        </tr>
+      `).join("");
+
+      if (Array.isArray(m.history) && m.history.length > 0) {
+        document.getElementById("historyCard").style.display = "flex";
+        document.getElementById("historyList").innerHTML = m.history.map((h) => `
+          <div class="mini-card">
+            <h3><span>v${esc(h.version)}</span><span class="pill">${esc(h.releaseDate || "")}</span></h3>
+            <ul class="changelog">${(h.changelog || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+          </div>
+        `).join("");
+      }
+    } catch (err) {
+      document.getElementById("changelogList").innerHTML = `<li>暂时无法读取 manifest.json：${esc(err.message)}</li>`;
+    }
+  }
+
+  loadManifest();
+</script>
+</body>
+</html>
