@@ -1,5 +1,21 @@
 [
   {
+    "version": "1.5.0",
+    "releaseDate": "2026-12-29",
+    "changelog": [
+      "新增全局 Skills / Rules / Plugins 独立分区同步（默认开启）：自动同步 ~/.gemini/config/{skills,plugins,rules,hooks,workflows}、~/.agents/skills、~/.claude/skills、~/.codex/skills、~/.cursor/skills、~/.kiro/powers 与全局指令 .md 文件，始终全量打包增量同步（跳过密钥/Token/缓存），无需关闭 T3 Code 即可单独一键 Push / Pull / Merge",
+      "极致精简 5 文件结构：将存储后端与流式打包引擎合并进主服务，移除全部旧版 PowerShell 脚本与冗余启动器，整个目录仅剩 5 个核心文件（升级后自动清理多余旧程序文件，100% 保留你的设置、rclone.conf 与密钥）",
+      "启动速度全面提速（秒开体验）：T3-Loom.bat 去除 PowerShell 冷启动（~40ms 拉起）；新增两阶段渐进加载（< 30ms 秒显完整界面与缓存状态）；156MB 数据库 SHA-256 指纹按 mtime/size 自动缓存；Google Drive 探测从 2 次串行请求合并为 1 次",
+      "彻底修复启动瞬间短暂显示旧版本号 v1.1.0 的问题：服务端渲染时直接注入真实版本号、已保存主题与界面语言"
+    ],
+    "changelogEn": [
+      "Global Skills / Rules / Plugins Sync (enabled by default): syncs ~/.gemini/config/{skills,plugins,rules,hooks,workflows}, ~/.agents/skills, ~/.claude/skills, ~/.codex/skills, ~/.cursor/skills, ~/.kiro/powers & global instruction files via fast incremental bundles (skips secrets/tokens/caches; can sync standalone without closing T3 Code)",
+      "Ultra-Slim 5-File Architecture: merged storage backends & streaming bundler into the single server file and removed all legacy PowerShell/duplicate launchers (auto-cleans obsolete program files on upgrade while preserving 100% of settings, rclone.conf, and secrets)",
+      "Instant Startup Optimization: removed PowerShell cold-start from T3-Loom.bat (~40ms launch), added 2-stage progressive boot (< 30ms initial UI paint with cached remote snapshot), cached 156 MB DB SHA-256 by mtime/size, and halved Google Drive probe round-trips from 2 to 1",
+      "Fixed brief v1.1.0 version badge flash on startup via server-side version, theme, and language injection"
+    ]
+  },
+  {
     "version": "1.4.1",
     "releaseDate": "2026-12-28",
     "changelog": [

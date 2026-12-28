@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { createTarGzBuffer } from "../app/t3-scratch-bundle.mjs";
+import { createTarGzBuffer } from "../app/t3-sync-ui-server.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,26 +21,28 @@ const RELEASES_DIR = path.join(SITE_OUT_DIR, "releases");
 const VERSION_PATH = path.join(APP_DIR, "version.json");
 const HISTORY_PATH = path.join(REPO_ROOT, "release-history.json");
 
-// Strict allowlist for in-place update package (NEVER overwrites user config or secrets!)
+// Strict allowlist for in-place update package (ONLY 5 slim core files; NEVER overwrites user config or secrets!)
 const UPDATE_ALLOWLIST = [
   "version.json",
   "t3-sync-ui-server.mjs",
   "t3-sync-ui.html",
   "t3-merge-db.mjs",
-  "t3-scratch-bundle.mjs",
-  "t3-storage-backend.mjs",
-  "t3-gdrive-sync.ps1",
   "T3-Loom.bat",
-  "T3-Sync-UI.bat",
-  "T3-Sync-GDrive.bat",
-  "Reconnect-GDrive-Token.bat",
-  "README.md",
 ];
 
-// Full fresh-install ZIP includes default t3-gdrive-config.ps1 template
-const FULL_PACKAGE_FILES = [
-  ...UPDATE_ALLOWLIST,
+// Full fresh-install ZIP ships the exact same 5 clean files
+const FULL_PACKAGE_FILES = [...UPDATE_ALLOWLIST];
+
+// Obsolete pre-v1.5.0 program files safely cleaned up after upgrade (user prefs/secrets/rclone.conf untouched!)
+const OBSOLETE_LEGACY_FILES = [
+  "t3-gdrive-sync.ps1",
   "t3-gdrive-config.ps1",
+  "T3-Sync-GDrive.bat",
+  "Reconnect-GDrive-Token.bat",
+  "T3-Sync-UI.bat",
+  "t3-scratch-bundle.mjs",
+  "t3-storage-backend.mjs",
+  "README.md",
 ];
 
 // Hard security guard: fail build immediately if any personal/secret file is present in app/
@@ -75,6 +77,7 @@ function assertCleanAppDir() {
 
 function buildUpdatePs1Content(manifestUrl, allowedFiles) {
   const allowPs = allowedFiles.map((f) => `'${f}'`).join(", ");
+  const obsoletePs = OBSOLETE_LEGACY_FILES.map((f) => `'${f}'`).join(", ");
   return `# T3 Loom Zero-Config-Loss In-Place Updater (PowerShell)
 # Usage: irm https://t3-loom.pages.dev/update.ps1 | iex
 $ErrorActionPreference = 'Stop'
@@ -83,6 +86,7 @@ $ErrorActionPreference = 'Stop'
 $ManifestUrl = if ($env:T3_LOOM_MANIFEST_URL) { $env:T3_LOOM_MANIFEST_URL } else { '${manifestUrl}' }
 $NonInteractive = ($env:T3_LOOM_NONINTERACTIVE -eq '1')
 $AllowedFiles = @(${allowPs})
+$ObsoleteFiles = @(${obsoletePs})
 
 function Find-TargetDir {
   if ($env:T3_LOOM_TARGET_DIR -and $env:T3_LOOM_TARGET_DIR.Trim()) {
@@ -189,9 +193,22 @@ try {
     }
   }
 
-  Write-Host "[6/6] 正在写入 $($extractedItems.Count) 个新版程序文件..." -ForegroundColor Gray
+  Write-Host "[6/6] 正在写入 $($extractedItems.Count) 个新版程序文件并清理旧版冗余程序..." -ForegroundColor Gray
   foreach ($item in $extractedItems) {
     Copy-Item -Path $item.FullName -Destination (Join-Path $TargetDir $item.Name) -Force
+  }
+  $cleaned = @()
+  $hasPrefs = Test-Path (Join-Path $TargetDir 't3-sync-ui-prefs.json')
+  foreach ($oldName in $ObsoleteFiles) {
+    if ($oldName -eq 't3-gdrive-config.ps1' -and -not $hasPrefs) { continue }
+    $oldPath = Join-Path $TargetDir $oldName
+    if (Test-Path $oldPath) {
+      Remove-Item -Path $oldPath -Force -ErrorAction SilentlyContinue
+      $cleaned += $oldName
+    }
+  }
+  if ($cleaned.Count -gt 0) {
+    Write-Host "      已自动清理 $($cleaned.Count) 个旧版冗余程序文件: $($cleaned -join ', ')" -ForegroundColor DarkGray
   }
 
   Write-Host ''

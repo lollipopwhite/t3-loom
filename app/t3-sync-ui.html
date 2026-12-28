@@ -998,7 +998,7 @@
       <div>
         <h1>
           T3 Loom <span style="font-size:13px;color:var(--accent)">✦</span>
-          <span class="ver-badge" id="verBadge" onclick="checkForUpdates(true)" data-tip-title="当前版本与在线更新" data-tip="点击立即检查在线更新。\n更新过程仅替换程序文件，100% 保留你的所有设置、rclone.conf 与密钥。">v1.1.0</span>
+          <span class="ver-badge" id="verBadge" onclick="checkForUpdates(true)" data-tip-title="当前版本与在线更新" data-tip="点击立即检查在线更新。\n更新过程仅替换程序文件，100% 保留你的所有设置、rclone.conf 与密钥。">v__APP_VERSION__</span>
           <span class="standby-badge" id="standbyBadge" data-tip-title="无限待机中（关闭窗口自动退出后台）" data-tip="本机同步服务已开启零超时长连接 + 15 秒心跳保活：\n• 窗口保持打开期间永不超时断开（支持数小时放置与电脑休眠唤醒）\n• 按 F5 刷新页面会自动无缝重连\n• 关闭本窗口后约 4.5 秒自动退出后台服务，不留残留进程。"><span class="dot ok" id="standbyDot"></span><span id="standbyText">无限待机中</span></span>
         </h1>
         <div class="sub" id="pcMeta">正在检测本机环境...</div>
@@ -1337,6 +1337,13 @@
           </div>
           <label class="switch"><input type="checkbox" id="cfgSyncSettings" /><span class="slider"></span></label>
         </div>
+        <div class="switch-row" data-tip-title="全局 Skills / Rules / Plugins 同步" data-tip="跨电脑自动同步你在 Antigravity / T3 Code / Claude / Codex / Cursor / Kiro 安装的全部全局技能、插件、规则与指令：\n• ~/.gemini/config/{skills, plugins, rules, hooks, workflows}\n• ~/.gemini/antigravity/{skills, global_workflows, rules} 与 GEMINI.md\n• ~/.agents/{skills, rules}、~/.claude/{skills, commands, agents, CLAUDE.md}\n• ~/.codex/{skills, AGENTS.md}、~/.cursor/{skills, rules}、~/.kiro/powers、~/.t3/userdata/themes\n始终全量增量打包同步（不受时间窗口限制），严格跳过密钥/Token/node_modules/缓存，且无需关闭 T3 Code 即可在分区抽屉单独一键同步！">
+          <div class="switch-info">
+            <div class="switch-title">🧩 全局 Skills / Rules / Plugins 同步 <span class="qmark">?</span></div>
+            <div class="switch-desc">同步 ~/.gemini/config/{skills,plugins,rules}、~/.agents/skills、~/.claude/skills 等（始终全量，跳过密钥与缓存）</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgSyncSkills" /><span class="slider"></span></label>
+        </div>
         <div class="switch-row" data-tip-title="字体大小与窗口缩放（client-settings.json）" data-tip="控制界面字号、代码字号、终端字号、浏览器缩放比例等视觉设置。\n台式机大屏和笔记本小屏的舒适字号通常不同，建议保持关闭让两台电脑各自独立。">
           <div class="switch-info">
             <div class="switch-title">🎨 字体大小与窗口缩放 <span class="qmark">?</span></div>
@@ -1409,7 +1416,7 @@
     <div class="card">
       <div class="card-head">
         <div class="card-title">🚀 性能、在线自动更新与快捷目录</div>
-        <span class="tag accent" id="settingsUpdateTag">当前 v1.1.0</span>
+        <span class="tag accent" id="settingsUpdateTag">当前 v__APP_VERSION__</span>
       </div>
       <div class="form-grid">
         <div class="field" data-tip-title="本机自动备份保留份数" data-tip="每次 PULL 或 MERGE 前都会自动备份本机旧库到 %USERPROFILE%\.t3\sync-backups\。\n超过此份数会自动清理最老的备份，避免占满硬盘（建议 5~10 份）。">
@@ -1837,6 +1844,8 @@ const I18N_EXACT_EN = new Map([
   ["同步对话里上传的图片、附件与截图文件", "Sync images, attachments, and browser artifacts"],
   ["🔧 MCP 配置与快捷键", "🔧 MCP Settings & Keybindings"],
   ["同步 MCP 服务定义与快捷键（密钥仍隔离在本机）", "Sync settings.json & keybindings.json (secrets stay local)"],
+  ["🧩 全局 Skills / Rules / Plugins 同步", "🧩 Global Skills / Rules / Plugins Sync"],
+  ["同步 ~/.gemini/config/{skills,plugins,rules}、~/.agents/skills、~/.claude/skills 等（始终全量，跳过密钥与缓存）", "Sync ~/.gemini/config/{skills,plugins,rules}, ~/.agents/skills, ~/.claude/skills, etc. (always full, skips secrets & caches)"],
   ["🎨 字体大小与窗口缩放", "🎨 Font Size & UI Zoom"],
   ["大屏台式机与小屏笔记本建议关闭，互不覆盖字号", "Recommended OFF when mixing desktop & laptop screens"],
   ["📁 Scratch 工作目录文件（自动过滤依赖与编译缓存）", "📁 Scratch Workspace Files (Auto-Filter Deps & Build Caches)"],
@@ -2271,6 +2280,7 @@ function populateSettingsUI(st) {
   if (capBadge) capBadge.textContent = L(`≤${p.maxPackSizeMB || 30} MB/块`, `≤${p.maxPackSizeMB || 30} MB/part`);
   document.getElementById("cfgSyncAttachments").checked = !!p.syncAttachments;
   document.getElementById("cfgSyncSettings").checked = !!p.syncSettings;
+  document.getElementById("cfgSyncSkills").checked = p.syncSkills !== false;
   document.getElementById("cfgSyncClientUi").checked = !!p.syncClientUiSettings;
   document.getElementById("cfgSyncScratch").checked = !!p.syncScratch;
   document.getElementById("cfgSyncScratchBundle").checked = p.syncScratchBundle !== false;
@@ -2313,6 +2323,7 @@ async function saveAllSettings() {
     syncTimeWindowDays: Number(document.getElementById("cfgSyncTimeWindowDays").value) || 0,
     syncAttachments: document.getElementById("cfgSyncAttachments").checked,
     syncSettings: document.getElementById("cfgSyncSettings").checked,
+    syncSkills: document.getElementById("cfgSyncSkills").checked,
     syncClientUiSettings: document.getElementById("cfgSyncClientUi").checked,
     syncScratch: document.getElementById("cfgSyncScratch").checked,
     syncScratchBundle: document.getElementById("cfgSyncScratchBundle").checked,
@@ -2400,6 +2411,7 @@ function renderStatus(st) {
   const chips = [L("🗄️ 核心库", "🗄️ Core DB")];
   if (p.syncAttachments) chips.push(L("🖼️ 附件", "🖼️ Attachments"));
   if (p.syncSettings) chips.push(L("🔧 MCP/快捷键", "🔧 MCP & Keys"));
+  if (p.syncSkills !== false) chips.push(L("🧩 全局 Skills", "🧩 Global Skills"));
   if (p.syncClientUiSettings) chips.push(L("🎨 界面字号", "🎨 UI Font/Zoom"));
   if (p.syncScratch) chips.push(`${p.syncScratchBundle !== false ? L("📦 Scratch 极速包", "📦 Scratch Bundles") : "📁 Scratch"} (≤${p.scratchMaxFileSize})`);
   for (const ag of (st.agentsInfo || [])) {
@@ -2408,12 +2420,18 @@ function renderStatus(st) {
   document.getElementById("activeChips").innerHTML = chips.map(c => `<span class="chip">${esc(c)}</span>`).join("");
 
   const pillT3 = document.getElementById("pillT3");
-  pillT3.innerHTML = st.t3Processes.length > 0
-    ? `<span class="dot err"></span>${esc(L(`运行中 (${st.t3Processes.length} 进程)`, `Running (${st.t3Processes.length} procs)`))}`
-    : `<span class="dot ok"></span>${esc(L("已关闭（可同步）", "Closed (Ready)"))}`;
+  if (st.statusPending) {
+    pillT3.innerHTML = `<span class="dot spin"></span>${esc(L("检测进程中...", "Checking..."))}`;
+  } else {
+    pillT3.innerHTML = st.t3Processes.length > 0
+      ? `<span class="dot err"></span>${esc(L(`运行中 (${st.t3Processes.length} 进程)`, `Running (${st.t3Processes.length} procs)`))}`
+      : `<span class="dot ok"></span>${esc(L("已关闭（可同步）", "Closed (Ready)"))}`;
+  }
 
   const pillG = document.getElementById("pillGDrive");
-  if (st.requiresRclone && !st.rcloneOk) {
+  if (st.statusPending) {
+    pillG.innerHTML = `<span class="dot spin"></span>${esc(L("检测连通中...", "Connecting..."))}`;
+  } else if (st.requiresRclone && !st.rcloneOk) {
     pillG.innerHTML = `<span class="dot err"></span>${esc(L("未装 rclone", "No rclone"))}`;
   } else if (!st.backendOk) {
     pillG.innerHTML = `<span class="dot err"></span>${esc(L("未连接 / 待配置", "Not Connected"))}`;
@@ -2480,7 +2498,11 @@ function renderStatus(st) {
   };
 
   banner.style.display = "flex";
-  if ((st.requiresRclone && !st.rcloneOk) || !st.backendOk) {
+  if (st.statusPending) {
+    banner.className = "banner";
+    bTitle.textContent = L("✨ 秒开就绪，正在后台核对 T3 进程与云端最新状态...", "✨ Ready — verifying T3 processes & remote snapshot in background...");
+    bDesc.textContent = L("本机数据库与上次云端缓存已加载，1~2 秒内自动完成实时检测并解锁同步按钮。", "Local DB & cached remote info loaded; live status will unlock sync buttons in a moment.");
+  } else if ((st.requiresRclone && !st.rcloneOk) || !st.backendOk) {
     banner.className = "banner err";
     if (st.requiresRclone && !st.rcloneOk) {
       bTitle.textContent = L("未检测到 rclone（或可切换免 rclone 后端）", "rclone not found (or switch to a zero-rclone backend)");
@@ -2540,7 +2562,7 @@ function renderStatus(st) {
     }
   }
 
-  const canRun = !isBusy && (!st.requiresRclone || st.rcloneOk) && st.backendOk && st.t3Processes.length === 0;
+  const canRun = !isBusy && !st.statusPending && (!st.requiresRclone || st.rcloneOk) && st.backendOk && st.t3Processes.length === 0;
   document.getElementById("btnPush").disabled = !canRun || !st.local.exists;
   document.getElementById("btnPull").disabled = !canRun || !st.remote;
   document.getElementById("btnMerge").disabled = !canRun || !st.local.exists || !st.remote;
@@ -2735,9 +2757,28 @@ async function executeApplyUpdate() {
   }
 }
 
-async function loadStatus() {
+async function loadStatus({ fastFirst = false } = {}) {
   try {
-    const res = await fetch("/api/status");
+    if (fastFirst) {
+      const fastPromise = fetch("/api/status?fast=1", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((st) => {
+          if (!currentStatus || currentStatus.statusPending) {
+            populateSettingsUI(st);
+            renderStatus(st);
+          }
+        })
+        .catch(() => {});
+      const fullPromise = fetch("/api/status", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((st) => {
+          populateSettingsUI(st);
+          renderStatus(st);
+        });
+      await Promise.all([fastPromise, fullPromise]);
+      return;
+    }
+    const res = await fetch("/api/status", { cache: "no-store" });
     const st = await res.json();
     populateSettingsUI(st);
     renderStatus(st);
@@ -2825,6 +2866,7 @@ function renderPartitionDrawer() {
     db: { icon: "🗄️", zh: "核心数据库 (statev2.sqlite)", en: "Core Database (statev2.sqlite)", needsClosedT3: true },
     attachments: { icon: "🖼️", zh: "附件与浏览器截图", en: "Attachments & Screenshots", needsClosedT3: false },
     settings: { icon: "🔧", zh: "MCP 与快捷键设定", en: "MCP & Keybindings", needsClosedT3: false },
+    skills: { icon: "🧩", zh: "全局 Skills / Rules / Plugins", en: "Global Skills / Rules / Plugins", needsClosedT3: false },
     agents: { icon: "🤖", zh: "Coding Agents 上下文", en: "Coding Agent Contexts", needsClosedT3: true },
     scratch: { icon: "📦", zh: "Scratch 工作目录", en: "Scratch Workspace", needsClosedT3: false },
   };
@@ -2834,9 +2876,13 @@ function renderPartitionDrawer() {
     const canPart = backendReady && (!info.needsClosedT3 || !t3Running);
     const remoteAt = (remoteParts[p.id] && remoteParts[p.id].syncedAtLocal) || p.remoteSyncedAt || "";
     const scopedDiff = p.scopedFiles !== p.totalFiles || p.scopedMB !== p.totalMB;
-    const sizeText = scopedDiff
+    let sizeText = scopedDiff
       ? L(`范围内 ${p.scopedFiles} 文件 / ${p.scopedMB} MB（总计 ${p.totalFiles} / ${p.totalMB} MB）`, `In scope: ${p.scopedFiles} files / ${p.scopedMB} MB (total ${p.totalFiles} / ${p.totalMB} MB)`)
       : L(`${p.totalFiles} 文件 / ${p.totalMB} MB`, `${p.totalFiles} files / ${p.totalMB} MB`);
+    if (p.id === "skills" && Array.isArray(p.skillNames) && p.skillNames.length > 0) {
+      const preview = p.skillNames.slice(0, 4).join(", ") + (p.skillNames.length > 4 ? ` (+${p.skillNames.length - 4})` : "");
+      sizeText += ` · ${preview}`;
+    }
     const remoteText = remoteAt ? L(` · 远端同步: ${remoteAt}`, ` · Remote: ${remoteAt}`) : "";
     const statusTag = p.alwaysFull
       ? `<span class="tag ok">${esc(L("始终全量", "Always Full"))}</span>`
@@ -5056,7 +5102,7 @@ async function loadSwarm(swarmId = selectedSwarmId, opts = {}) {
 
 applyLang(currentLang, false);
 connectEvents();
-loadStatus();
+loadStatus({ fastFirst: true });
 loadBackups();
 loadSwarm("", { silent: true });
 </script>
