@@ -38,6 +38,111 @@ const EXCLUDED_EXTS_LOWER = new Set(DEFAULT_EXCLUDED_EXTS.map((e) => e.toLowerCa
 export const ROOT_FILES_KEY = "__root_files__";
 export const ROOT_FILES_ARCHIVE = "_root_files_.tar.gz";
 export const MANIFEST_FILENAME = "scratch-manifest.json";
+export const DEFAULT_MAX_PACK_BYTES = 30 * 1024 * 1024;
+
+// ---------------------------------------------------------------------------
+// Content-Addressed Chunk Splitter & Verified Reassembler (Strictly <= maxPackBytes)
+// ---------------------------------------------------------------------------
+
+export function sha256HexBuffer(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex").toUpperCase();
+}
+
+/**
+ * Split a Buffer into deterministic content-addressed parts, each strictly <= maxPackBytes.
+ * Returns { fullSha256, totalBytes, parts: [{ index, filename, sizeBytes, sha256, data }] }.
+ */
+export function splitBufferIntoParts(buf, baseName, maxPackBytes = DEFAULT_MAX_PACK_BYTES) {
+  const cap = Math.max(1024, Math.floor(Number(maxPackBytes) || DEFAULT_MAX_PACK_BYTES));
+  const fullSha256 = sha256HexBuffer(buf);
+  const parts = [];
+  if (buf.length <= cap) {
+    return {
+      chunked: false,
+      fullSha256,
+      totalBytes: buf.length,
+      parts: [{ index: 1, filename: baseName, sizeBytes: buf.length, sha256: fullSha256, data: buf }],
+    };
+  }
+  const stem = baseName.replace(/\.tar\.gz$/i, "").replace(/\.gz$/i, "");
+  let offset = 0;
+  let idx = 1;
+  while (offset < buf.length) {
+    const slice = buf.subarray(offset, Math.min(buf.length, offset + cap));
+    const pSha = sha256HexBuffer(slice);
+    const pName = `${stem}.p${String(idx).padStart(3, "0")}_${pSha.slice(0, 8).toLowerCase()}.part`;
+    parts.push({ index: idx, filename: pName, sizeBytes: slice.length, sha256: pSha, data: slice });
+    offset += slice.length;
+    idx += 1;
+  }
+  return { chunked: true, fullSha256, totalBytes: buf.length, parts };
+}
+
+/**
+ * Reassemble downloaded part files from downloadDir into a single verified Buffer.
+ * Strictly verifies every part's SHA-256 and the full reassembled SHA-256.
+ */
+export function reassembleVerifiedParts(downloadDir, partSpecs, expectedFullSha256 = "") {
+  const chunks = [];
+  for (const spec of partSpecs) {
+    const safeName = validateSafeArchiveFilename(spec.filename);
+    const pPath = path.join(downloadDir, safeName);
+    if (!fs.existsSync(pPath)) {
+      throw new Error(`Missing downloaded chunk: ${safeName}`);
+    }
+    const data = fs.readFileSync(pPath);
+    if (spec.sha256) {
+      const actual = sha256HexBuffer(data);
+      if (actual !== String(spec.sha256).toUpperCase()) {
+        throw new Error(`Chunk SHA-256 mismatch for ${safeName}: expected ${spec.sha256}, got ${actual}`);
+      }
+    }
+    chunks.push(data);
+  }
+  const full = Buffer.concat(chunks);
+  if (expectedFullSha256) {
+    const actualFull = sha256HexBuffer(full);
+    if (actualFull !== String(expectedFullSha256).toUpperCase()) {
+      throw new Error(`Reassembled archive SHA-256 mismatch: expected ${expectedFullSha256}, got ${actualFull}`);
+    }
+  }
+  return full;
+}
+
+/**
+ * Return all remote archive/part filenames referenced by a manifest entry (supports both legacy single archiveFile and chunked parts[]).
+ */
+function getEntryRemoteFilenames(entryMeta) {
+  if (!entryMeta || typeof entryMeta !== "object") return [];
+  if (Array.isArray(entryMeta.parts) && entryMeta.parts.length > 0) {
+    return entryMeta.parts.map((p) => validateSafeArchiveFilename(p.filename));
+  }
+  if (entryMeta.archiveFile) {
+    return [validateSafeArchiveFilename(entryMeta.archiveFile)];
+  }
+  return [];
+}
+
+/**
+ * Materialize an entry's downloaded single archive or chunked parts into a single verified .tar.gz path on disk.
+ */
+function materializeEntryArchivePath(downloadDir, cEntry, workDir) {
+  if (Array.isArray(cEntry.parts) && cEntry.parts.length > 0) {
+    const fullBuf = reassembleVerifiedParts(downloadDir, cEntry.parts, cEntry.archiveSha256 || "");
+    const assembledPath = path.join(workDir, `assembled-${validateSafeArchiveFilename(cEntry.archiveFile || "bundle.tar.gz")}`);
+    fs.writeFileSync(assembledPath, fullBuf);
+    return assembledPath;
+  }
+  const safeAf = validateSafeArchiveFilename(cEntry.archiveFile);
+  const dstArchive = path.join(downloadDir, safeAf);
+  if (cEntry.archiveSha256 && fs.existsSync(dstArchive)) {
+    const actual = sha256HexBuffer(fs.readFileSync(dstArchive));
+    if (actual !== String(cEntry.archiveSha256).toUpperCase()) {
+      throw new Error(`Archive SHA-256 mismatch for ${safeAf}: expected ${cEntry.archiveSha256}, got ${actual}`);
+    }
+  }
+  return dstArchive;
+}
 
 // ---------------------------------------------------------------------------
 // Filter & Size Parsing (Full Parity with rclone ScratchFilterArgs)
@@ -711,7 +816,7 @@ async function downloadArchivesBatch({ backend, rcloneExe, remoteBundlesRoot, ar
   for (const af of safeFiles) incArgs.push("--include", af);
   await runRcloneAsync(rcloneExe, ["copy", remoteBundlesRoot, downloadDir, ...incArgs, ...perfArgs]);
 }
-function buildManifestEntry(entry, archiveBytes, nowIso) {
+function buildManifestEntry(entry, packedMeta, nowIso) {
   return {
     kind: entry.kind,
     name: entry.name,
@@ -719,14 +824,55 @@ function buildManifestEntry(entry, archiveBytes, nowIso) {
     fingerprint: entry.fingerprint,
     fileCount: entry.fileCount,
     rawBytes: entry.rawBytes,
-    archiveBytes,
+    archiveBytes: packedMeta.archiveBytes,
+    archiveSha256: packedMeta.fullSha256 || "",
+    parts: packedMeta.chunked ? packedMeta.partsMeta : undefined,
+    latestMtimeSec: entry.latestMtimeSec || 0,
     updatedAtUtc: nowIso,
   };
 }
 
 /**
+ * Pack a scratch entry into uploadDir (auto-splitting into <= maxPackBytes parts if needed).
+ * Resumable: if a content-addressed part already exists on remote, skips re-staging it!
+ */
+async function stagePackedEntry(entry, uploadDir, { maxPackBytes = DEFAULT_MAX_PACK_BYTES, backend = null, remoteBundlesSubpath = "", level = 3 } = {}) {
+  const fileItems = entry.files.map((f) => ({
+    relPath: f.relPath,
+    data: fs.readFileSync(f.fullPath),
+    mtimeSec: f.mtimeSec,
+  }));
+  const gz = createTarGzBuffer(fileItems, { level });
+  const split = splitBufferIntoParts(gz, entry.archiveFile, maxPackBytes);
+  let skippedParts = 0;
+  let stagedParts = 0;
+  for (const part of split.parts) {
+    // Resumable part skip for content-addressed chunks
+    if (split.chunked && backend && remoteBundlesSubpath) {
+      try {
+        if (await backend.pathExists(`${remoteBundlesSubpath}/${part.filename}`)) {
+          skippedParts += 1;
+          continue;
+        }
+      } catch {}
+    }
+    fs.writeFileSync(path.join(uploadDir, part.filename), part.data);
+    stagedParts += 1;
+  }
+  return {
+    archiveBytes: split.totalBytes,
+    fullSha256: split.fullSha256,
+    chunked: split.chunked,
+    partsMeta: split.parts.map((p) => ({ index: p.index, filename: p.filename, sizeBytes: p.sizeBytes, sha256: p.sha256 })),
+    stagedParts,
+    skippedParts,
+  };
+}
+
+/**
  * Orchestrates per-folder .tar.gz Scratch sync for PUSH / PULL / MERGE.
- * Returns { ok, mode, fallbackLegacy?: boolean, uploaded, downloaded, merged, skipped, deleted }.
+ * Supports maxPackBytes chunking, sinceMs time-window, and selectedFolders selective sync
+ * (with strict zero-deletion of out-of-scope remote entries).
  */
 export async function syncScratchBundles({
   mode,
@@ -737,6 +883,9 @@ export async function syncScratchBundles({
   perfArgs = [],
   scratchConfig = {},
   stageDir,
+  maxPackBytes = DEFAULT_MAX_PACK_BYTES,
+  sinceMs = 0,
+  selectedFolders = null,
   runRcloneAsync = defaultRunRclone,
   log = () => {},
 }) {
@@ -748,65 +897,104 @@ export async function syncScratchBundles({
   fs.mkdirSync(downloadDir, { recursive: true });
 
   const nowIso = new Date().toISOString();
+  const sinceSec = sinceMs > 0 ? Math.floor(sinceMs / 1000) : 0;
+  const selectedSet = Array.isArray(selectedFolders) ? new Set(selectedFolders) : null;
+  const isPartialScope = sinceSec > 0 || selectedSet !== null;
+
+  const isLocalEntryInScope = (key, entry) => {
+    if (selectedSet !== null && !selectedSet.has(key)) return false;
+    if (sinceSec > 0) {
+      let maxM = 0;
+      for (const f of entry.files || []) if (f.mtimeSec > maxM) maxM = f.mtimeSec;
+      entry.latestMtimeSec = maxM;
+      if (maxM < sinceSec) return false;
+    }
+    return true;
+  };
+
+  const isCloudEntryInScope = (key, cEntry) => {
+    if (selectedSet !== null && !selectedSet.has(key)) return false;
+    if (sinceSec > 0) {
+      const ts = cEntry.latestMtimeSec || (cEntry.updatedAtUtc ? Math.floor(Date.parse(cEntry.updatedAtUtc) / 1000) : 0);
+      if (ts > 0 && ts < sinceSec) return false;
+    }
+    return true;
+  };
+
   const cloudManifest = await tryDownloadManifest({ backend, rcloneExe, remoteBundlesRoot, stageDir: bundleStage, runRclone: runRcloneAsync });
   const cloudEntries = (cloudManifest && cloudManifest.entries) ? cloudManifest.entries : {};
 
   if (mode === "push") {
-    const localEntries = scanScratchEntries(scratchDir, scratchConfig);
-    const nextManifestEntries = {};
+    const allLocalEntries = scanScratchEntries(scratchDir, scratchConfig);
+    // Zero-deletion rule: when running with a partial scope (time window or folder subset), preserve all untouched cloud entries!
+    const nextManifestEntries = isPartialScope ? { ...cloudEntries } : {};
     let uploaded = 0;
     let skipped = 0;
     let totalArchiveBytes = 0;
+    let totalStagedFiles = 0;
 
-    for (const [key, entry] of localEntries.entries()) {
+    for (const [key, entry] of allLocalEntries.entries()) {
+      let maxM = 0;
+      for (const f of entry.files) if (f.mtimeSec > maxM) maxM = f.mtimeSec;
+      entry.latestMtimeSec = maxM;
+      if (!isLocalEntryInScope(key, entry)) continue;
+
       const prev = cloudEntries[key];
       if (prev && prev.fingerprint === entry.fingerprint && prev.archiveFile === entry.archiveFile) {
         nextManifestEntries[key] = prev;
         skipped += 1;
         continue;
       }
-      const archivePath = path.join(uploadDir, entry.archiveFile);
-      const packed = packEntryToArchive(entry, archivePath);
+      const packed = await stagePackedEntry(entry, uploadDir, {
+        maxPackBytes,
+        backend,
+        remoteBundlesSubpath: "scratch-bundles",
+      });
       totalArchiveBytes += packed.archiveBytes;
-      nextManifestEntries[key] = buildManifestEntry(entry, packed.archiveBytes, nowIso);
+      totalStagedFiles += packed.stagedParts;
+      nextManifestEntries[key] = buildManifestEntry(entry, packed, nowIso);
       uploaded += 1;
     }
 
     if (uploaded > 0) {
       const mb = (totalArchiveBytes / 1048576).toFixed(2);
-      log(`  📦 已打包 ${uploaded} 个变更目录（共 ${mb} MB，跳过 ${skipped} 个未变目录），正在并发上传...`, "info");
-      if (backend) {
-        await backend.copyDirToRemote(uploadDir, "scratch-bundles", { quiet: true });
-      } else {
-        await runRcloneAsync(rcloneExe, ["copy", uploadDir, remoteBundlesRoot, ...perfArgs]);
+      log(`  📦 已打包 ${uploaded} 个变更 Scratch 目录（共 ${mb} MB，${totalStagedFiles} 个上传块，跳过 ${skipped} 个未变目录），正在并发上传...`, "info");
+      if (totalStagedFiles > 0) {
+        if (backend) {
+          await backend.copyDirToRemote(uploadDir, "scratch-bundles", { verbose: true });
+        } else {
+          await runRcloneAsync(rcloneExe, ["copy", uploadDir, remoteBundlesRoot, ...perfArgs]);
+        }
       }
     } else {
-      log(`  ✨ 所有 ${skipped} 个 Scratch 目录指纹与云端一致，跳过上传（0 改动）。`, "ok");
+      log(`  ✨ 范围内 ${skipped} 个 Scratch 目录指纹与远端一致，跳过上传（0 改动）。`, "ok");
     }
 
-    // Delete stale remote archives no longer referenced by any current local entry
-    const keepArchiveFiles = new Set(Object.values(nextManifestEntries).map((e) => e.archiveFile));
+    // Delete stale remote archives/parts no longer referenced by ANY entry in nextManifestEntries
+    const keepFiles = new Set();
+    for (const e of Object.values(nextManifestEntries)) {
+      for (const fn of getEntryRemoteFilenames(e)) keepFiles.add(fn);
+    }
     let deleted = 0;
-    for (const prev of Object.values(cloudEntries)) {
-      if (prev && prev.archiveFile && !keepArchiveFiles.has(prev.archiveFile)) {
-        try {
-          const safeOld = validateSafeArchiveFilename(prev.archiveFile);
-          if (backend) {
-            await backend.deleteFile(`scratch-bundles/${safeOld}`);
-          } else {
-            await runRcloneAsync(rcloneExe, ["deletefile", `${remoteBundlesRoot}/${safeOld}`, "--retries", "1"], { quiet: true });
+    if (!isPartialScope) {
+      for (const prev of Object.values(cloudEntries)) {
+        for (const fn of getEntryRemoteFilenames(prev)) {
+          if (!keepFiles.has(fn)) {
+            try {
+              if (backend) await backend.deleteFile(`scratch-bundles/${fn}`);
+              else await runRcloneAsync(rcloneExe, ["deletefile", `${remoteBundlesRoot}/${fn}`, "--retries", "1"], { quiet: true });
+              deleted += 1;
+            } catch {}
           }
-          deleted += 1;
-        } catch {}
+        }
       }
     }
 
-    // Always write & upload manifest LAST (if anything changed or manifest didn't exist yet)
     if (uploaded > 0 || deleted > 0 || !cloudManifest) {
       const manifestOut = path.join(bundleStage, MANIFEST_FILENAME);
       fs.writeFileSync(
         manifestOut,
-        JSON.stringify({ version: 1, updatedAtUtc: nowIso, entries: nextManifestEntries }, null, 2),
+        JSON.stringify({ version: 2, updatedAtUtc: nowIso, entries: nextManifestEntries }, null, 2),
         "utf8"
       );
       if (backend) {
@@ -829,6 +1017,7 @@ export async function syncScratchBundles({
     let skipped = 0;
 
     for (const [key, cEntry] of Object.entries(cloudEntries)) {
+      if (!isCloudEntryInScope(key, cEntry)) continue;
       const lEntry = localEntries.get(key);
       if (lEntry && lEntry.fingerprint === cEntry.fingerprint) {
         skipped += 1;
@@ -838,25 +1027,25 @@ export async function syncScratchBundles({
     }
 
     if (toDownload.length > 0) {
-      log(`  📦 需要拉取 ${toDownload.length} 个 Scratch 归档（跳过 ${skipped} 个一致目录）...`, "info");
+      const allRemoteFiles = toDownload.flatMap(([, ce]) => getEntryRemoteFilenames(ce));
+      log(`  📦 需要拉取 ${toDownload.length} 个 Scratch 归档（${allRemoteFiles.length} 个块，跳过 ${skipped} 个一致目录）...`, "info");
       await downloadArchivesBatch({
         backend,
         rcloneExe,
         remoteBundlesRoot,
-        archiveFiles: toDownload.map(([, ce]) => ce.archiveFile),
+        archiveFiles: allRemoteFiles,
         downloadDir,
         perfArgs,
         runRcloneAsync,
       });
       for (const [, cEntry] of toDownload) {
-        const safeAf = validateSafeArchiveFilename(cEntry.archiveFile);
-        const dstArchive = path.join(downloadDir, safeAf);
+        const dstArchive = materializeEntryArchivePath(downloadDir, cEntry, bundleStage);
         const targetDir = resolveSafeEntryTargetDir(scratchDir, cEntry);
         extractArchiveToDir(dstArchive, targetDir);
       }
-      log(`  ✅ 已解压还原 ${toDownload.length} 个 Scratch 目录（本机 node_modules/.git 等保持不动）。`, "ok");
+      log(`  ✅ 已校验并解压还原 ${toDownload.length} 个 Scratch 目录（本机 node_modules/.git 与未勾选目录均保持不动）。`, "ok");
     } else {
-      log(`  ✨ 本地 ${skipped} 个 Scratch 目录已与云端完全一致。`, "ok");
+      log(`  ✨ 范围内 ${skipped} 个 Scratch 目录已与远端完全一致。`, "ok");
     }
 
     return { ok: true, mode, uploaded: 0, downloaded: toDownload.length, merged: 0, skipped, deleted: 0 };
@@ -865,30 +1054,32 @@ export async function syncScratchBundles({
   if (mode === "merge") {
     fs.mkdirSync(scratchDir, { recursive: true });
     if (!cloudManifest) {
-      // Caller can first copy legacy scratch if present, then re-call or let us push bundles
       return { ok: true, mode, fallbackLegacy: true, uploaded: 0, downloaded: 0, merged: 0, skipped: 0, deleted: 0 };
     }
 
     const localEntries = scanScratchEntries(scratchDir, scratchConfig);
     const allKeys = new Set([...localEntries.keys(), ...Object.keys(cloudEntries)]);
-    const mergedManifestEntries = {};
+    const mergedManifestEntries = { ...cloudEntries };
     const needDownloadKeys = [];
 
     for (const key of allKeys) {
       const lEntry = localEntries.get(key) || null;
       const cEntry = cloudEntries[key] || null;
+      const inScope = (lEntry && isLocalEntryInScope(key, lEntry)) || (cEntry && isCloudEntryInScope(key, cEntry));
+      if (!inScope) continue;
       if (cEntry && (!lEntry || lEntry.fingerprint !== cEntry.fingerprint)) {
         needDownloadKeys.push(key);
       }
     }
 
     if (needDownloadKeys.length > 0) {
-      log(`  📦 正在并发拉取 ${needDownloadKeys.length} 个云端差异 Scratch 归档...`, "info");
+      const allRemoteFiles = needDownloadKeys.flatMap((k) => getEntryRemoteFilenames(cloudEntries[k]));
+      log(`  📦 正在并发拉取 ${needDownloadKeys.length} 个远端差异 Scratch 归档（${allRemoteFiles.length} 个块）...`, "info");
       await downloadArchivesBatch({
         backend,
         rcloneExe,
         remoteBundlesRoot,
-        archiveFiles: needDownloadKeys.map((k) => cloudEntries[k].archiveFile),
+        archiveFiles: allRemoteFiles,
         downloadDir,
         perfArgs,
         runRcloneAsync,
@@ -899,10 +1090,13 @@ export async function syncScratchBundles({
     let downloaded = 0;
     let merged = 0;
     let skipped = 0;
+    let totalStagedFiles = 0;
 
     for (const key of allKeys) {
       const lEntry = localEntries.get(key) || null;
       const cEntry = cloudEntries[key] || null;
+      const inScope = (lEntry && isLocalEntryInScope(key, lEntry)) || (cEntry && isCloudEntryInScope(key, cEntry));
+      if (!inScope) continue;
 
       if (lEntry && cEntry && lEntry.fingerprint === cEntry.fingerprint) {
         mergedManifestEntries[key] = cEntry;
@@ -911,16 +1105,15 @@ export async function syncScratchBundles({
       }
 
       if (lEntry && !cEntry) {
-        const archivePath = path.join(uploadDir, lEntry.archiveFile);
-        const packed = packEntryToArchive(lEntry, archivePath);
-        mergedManifestEntries[key] = buildManifestEntry(lEntry, packed.archiveBytes, nowIso);
+        const packed = await stagePackedEntry(lEntry, uploadDir, { maxPackBytes, backend, remoteBundlesSubpath: "scratch-bundles" });
+        totalStagedFiles += packed.stagedParts;
+        mergedManifestEntries[key] = buildManifestEntry(lEntry, packed, nowIso);
         uploaded += 1;
         continue;
       }
 
       if (!lEntry && cEntry) {
-        const safeAf = validateSafeArchiveFilename(cEntry.archiveFile);
-        const dstArchive = path.join(downloadDir, safeAf);
+        const dstArchive = materializeEntryArchivePath(downloadDir, cEntry, bundleStage);
         const targetDir = resolveSafeEntryTargetDir(scratchDir, cEntry);
         extractArchiveToDir(dstArchive, targetDir);
         mergedManifestEntries[key] = cEntry;
@@ -928,21 +1121,19 @@ export async function syncScratchBundles({
         continue;
       }
 
-      // Both exist with different fingerprints -> file-level newer-mtime union merge!
-      const safeAf = validateSafeArchiveFilename(cEntry.archiveFile);
-      const dstArchive = path.join(downloadDir, safeAf);
+      const dstArchive = materializeEntryArchivePath(downloadDir, cEntry, bundleStage);
       const targetDir = resolveSafeEntryTargetDir(scratchDir, cEntry);
       const mRes = mergeDirWithArchive(targetDir, dstArchive);
-      log(`  🔀 合并 Scratch [${key}]: +${mRes.addedFromCloud} 云端新增, ~${mRes.updatedFromCloud} 云端较新, ${mRes.keptLocal} 保留本机`, "info");
+      log(`  🔀 合并 Scratch [${key}]: +${mRes.addedFromCloud} 远端新增, ~${mRes.updatedFromCloud} 远端较新, ${mRes.keptLocal} 保留本机`, "info");
 
       const refreshed = scanScratchEntries(scratchDir, scratchConfig).get(key);
       if (refreshed) {
         if (refreshed.fingerprint === cEntry.fingerprint) {
           mergedManifestEntries[key] = cEntry;
         } else {
-          const archivePath = path.join(uploadDir, refreshed.archiveFile);
-          const packed = packEntryToArchive(refreshed, archivePath);
-          mergedManifestEntries[key] = buildManifestEntry(refreshed, packed.archiveBytes, nowIso);
+          const packed = await stagePackedEntry(refreshed, uploadDir, { maxPackBytes, backend, remoteBundlesSubpath: "scratch-bundles" });
+          totalStagedFiles += packed.stagedParts;
+          mergedManifestEntries[key] = buildManifestEntry(refreshed, packed, nowIso);
           uploaded += 1;
         }
       } else {
@@ -951,10 +1142,10 @@ export async function syncScratchBundles({
       merged += 1;
     }
 
-    if (uploaded > 0) {
-      log(`  📦 正在并发上传 ${uploaded} 个合并/新增 Scratch 归档...`, "info");
+    if (uploaded > 0 && totalStagedFiles > 0) {
+      log(`  📦 正在并发上传 ${uploaded} 个合并/新增 Scratch 归档（${totalStagedFiles} 个块）...`, "info");
       if (backend) {
-        await backend.copyDirToRemote(uploadDir, "scratch-bundles", { quiet: true });
+        await backend.copyDirToRemote(uploadDir, "scratch-bundles", { verbose: true });
       } else {
         await runRcloneAsync(rcloneExe, ["copy", uploadDir, remoteBundlesRoot, ...perfArgs]);
       }
@@ -963,7 +1154,7 @@ export async function syncScratchBundles({
       const manifestOut = path.join(bundleStage, MANIFEST_FILENAME);
       fs.writeFileSync(
         manifestOut,
-        JSON.stringify({ version: 1, updatedAtUtc: nowIso, entries: mergedManifestEntries }, null, 2),
+        JSON.stringify({ version: 2, updatedAtUtc: nowIso, entries: mergedManifestEntries }, null, 2),
         "utf8"
       );
       if (backend) {
@@ -1034,9 +1225,12 @@ export function scanUniversalBundleEntries(localDir, {
   shardCount = 8,
   singleBundleLimitBytes = 16 * 1024 * 1024,
   largeFileThresholdBytes = 4 * 1024 * 1024,
+  maxPackBytes = DEFAULT_MAX_PACK_BYTES,
+  sinceMs = 0,
 } = {}) {
   const compiled = compileFilter(filter);
   const allFiles = walkFilteredFiles(localDir, compiled);
+  const sinceSec = sinceMs > 0 ? Math.floor(sinceMs / 1000) : 0;
   const groups = new Map();
 
   if (strategy === "per-folder") {
@@ -1046,11 +1240,21 @@ export function scanUniversalBundleEntries(localDir, {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(f);
     }
+    // Filter whole folders by latestMtimeSec when sinceSec > 0 so an active conversation stays intact
+    if (sinceSec > 0) {
+      for (const [key, files] of groups.entries()) {
+        let maxM = 0;
+        for (const f of files) if (f.mtimeSec > maxM) maxM = f.mtimeSec;
+        if (maxM < sinceSec) groups.delete(key);
+      }
+    }
   } else {
     const smallFiles = [];
     let smallBytes = 0;
+    const effectiveLarge = Math.min(largeFileThresholdBytes, Math.max(1024 * 1024, Math.floor(maxPackBytes / 2)));
     for (const f of allFiles) {
-      if (largeFileThresholdBytes > 0 && f.size >= largeFileThresholdBytes) {
+      if (sinceSec > 0 && f.mtimeSec < sinceSec) continue;
+      if (effectiveLarge > 0 && f.size >= effectiveLarge) {
         const key = `file:${f.relPath}`;
         groups.set(key, [f]);
       } else {
@@ -1059,10 +1263,12 @@ export function scanUniversalBundleEntries(localDir, {
       }
     }
     if (smallFiles.length > 0) {
-      if (smallBytes <= singleBundleLimitBytes || smallFiles.length <= 24) {
+      const singleCap = Math.min(singleBundleLimitBytes, Math.floor(maxPackBytes * 0.75));
+      if (smallBytes <= singleCap && smallFiles.length <= 24) {
         groups.set("shard:all", smallFiles);
       } else {
-        const nShards = Math.max(2, Math.min(32, shardCount));
+        const minShardsForCap = Math.ceil(smallBytes / Math.max(1024 * 1024, Math.floor(maxPackBytes * 0.65)));
+        const nShards = Math.max(2, Math.min(64, Math.max(shardCount, minShardsForCap)));
         for (const f of smallFiles) {
           const h = crypto.createHash("sha256").update(f.relPath, "utf8").digest();
           const idx = h.readUInt32BE(0) % nShards;
@@ -1078,13 +1284,18 @@ export function scanUniversalBundleEntries(localDir, {
   for (const [key, files] of groups.entries()) {
     files.sort(codepointSort);
     let rawBytes = 0;
-    for (const f of files) rawBytes += f.size;
+    let latestMtimeSec = 0;
+    for (const f of files) {
+      rawBytes += f.size;
+      if (f.mtimeSec > latestMtimeSec) latestMtimeSec = f.mtimeSec;
+    }
     entries.set(key, {
       key,
       archiveFile: makeSafeArchiveName(key),
       files,
       fileCount: files.length,
       rawBytes,
+      latestMtimeSec,
       fingerprint: computeFilesFingerprint(files),
     });
   }
@@ -1100,6 +1311,8 @@ export async function syncBundledDir({
   strategy = "sharded",
   shardCount = 8,
   largeFileThresholdBytes = 4 * 1024 * 1024,
+  maxPackBytes = DEFAULT_MAX_PACK_BYTES,
+  sinceMs = 0,
   stageDir,
   label = "",
   log = () => {},
@@ -1112,6 +1325,8 @@ export async function syncBundledDir({
   fs.mkdirSync(downloadDir, { recursive: true });
 
   const nowIso = new Date().toISOString();
+  const sinceSec = sinceMs > 0 ? Math.floor(sinceMs / 1000) : 0;
+  const isPartialScope = sinceSec > 0;
   const manifestRemote = `${remoteBundleSubpath}/${UNIVERSAL_MANIFEST}`;
   const tmpCloudManifest = path.join(workDir, `cloud-${UNIVERSAL_MANIFEST}`);
   let cloudManifest = null;
@@ -1126,39 +1341,47 @@ export async function syncBundledDir({
   } catch {}
 
   const cloudEntries = (cloudManifest && cloudManifest.entries) ? cloudManifest.entries : {};
-  const scanOpts = { filter, strategy, shardCount, largeFileThresholdBytes };
+  const scanOpts = { filter, strategy, shardCount, largeFileThresholdBytes, maxPackBytes, sinceMs };
 
-  const packOne = (entry, dstPath) => {
-    const items = entry.files.map((f) => ({
-      relPath: f.relPath,
-      data: fs.readFileSync(f.fullPath),
-      mtimeSec: f.mtimeSec,
-    }));
-    // Use level 1 for already-compressed / large single binary files (>= 4MB), level 3 otherwise
-    const level = (entry.fileCount === 1 && entry.rawBytes >= largeFileThresholdBytes) ? 1 : 3;
-    const gz = createTarGzBuffer(items, { level });
-    fs.mkdirSync(path.dirname(dstPath), { recursive: true });
-    fs.writeFileSync(dstPath, gz);
-    return { archiveBytes: gz.length };
+  const isCloudEntryInScope = (cEntry) => {
+    if (sinceSec <= 0) return true;
+    const ts = cEntry.latestMtimeSec || (cEntry.updatedAtUtc ? Math.floor(Date.parse(cEntry.updatedAtUtc) / 1000) : 0);
+    return ts === 0 || ts >= sinceSec;
   };
 
-  const makeEntryMeta = (entry, archiveBytes) => ({
+  const stageOne = async (entry) => {
+    const level = (entry.fileCount === 1 && entry.rawBytes >= largeFileThresholdBytes) ? 1 : 3;
+    return stagePackedEntry(entry, uploadDir, {
+      maxPackBytes,
+      backend,
+      remoteBundlesSubpath: remoteBundleSubpath,
+      level,
+    });
+  };
+
+  const makeEntryMeta = (entry, packed) => ({
     key: entry.key,
     archiveFile: entry.archiveFile,
     fingerprint: entry.fingerprint,
     fileCount: entry.fileCount,
     rawBytes: entry.rawBytes,
-    archiveBytes,
+    archiveBytes: packed.archiveBytes,
+    archiveSha256: packed.fullSha256 || "",
+    parts: packed.chunked ? packed.partsMeta : undefined,
+    latestMtimeSec: entry.latestMtimeSec || 0,
     updatedAtUtc: nowIso,
   });
 
   if (mode === "push") {
     const localEntries = scanUniversalBundleEntries(localDir, scanOpts);
-    const nextManifestEntries = {};
+    // Zero-deletion safety: when sinceMs > 0, preserve all untouched out-of-window entries in cloud manifest!
+    const nextManifestEntries = isPartialScope ? { ...cloudEntries } : {};
     let uploaded = 0;
     let skipped = 0;
     let totalBytes = 0;
     let totalFilesPacked = 0;
+    let totalStagedParts = 0;
+    let resumedParts = 0;
 
     for (const [key, entry] of localEntries.entries()) {
       const prev = cloudEntries[key];
@@ -1167,31 +1390,41 @@ export async function syncBundledDir({
         skipped += 1;
         continue;
       }
-      const dst = path.join(uploadDir, entry.archiveFile);
-      const packed = packOne(entry, dst);
+      const packed = await stageOne(entry);
       totalBytes += packed.archiveBytes;
       totalFilesPacked += entry.fileCount;
-      nextManifestEntries[key] = makeEntryMeta(entry, packed.archiveBytes);
+      totalStagedParts += packed.stagedParts;
+      resumedParts += packed.skippedParts;
+      nextManifestEntries[key] = makeEntryMeta(entry, packed);
       uploaded += 1;
     }
 
     if (uploaded > 0) {
       const mb = (totalBytes / 1048576).toFixed(2);
-      log(`  📦 [${tag}] 已打包 ${totalFilesPacked} 个文件为 ${uploaded} 个压缩包（共 ${mb} MB，跳过 ${skipped} 个未变包），正在极速上传...`, "info");
-      await backend.copyDirToRemote(uploadDir, remoteBundleSubpath, { verbose: true });
+      const resumeNote = resumedParts > 0 ? `，断点续传跳过 ${resumedParts} 个已传块` : "";
+      log(`  📦 [${tag}] 已打包 ${totalFilesPacked} 个文件为 ${uploaded} 个分区包（${totalStagedParts} 个 ≤${Math.round(maxPackBytes / 1048576)}MB 块，共 ${mb} MB，跳过 ${skipped} 个未变包${resumeNote}），正在极速上传...`, "info");
+      if (totalStagedParts > 0) {
+        await backend.copyDirToRemote(uploadDir, remoteBundleSubpath, { verbose: true });
+      }
     } else {
-      log(`  ✨ [${tag}] 所有 ${skipped} 个归档包指纹与远端一致，0 改动跳过。`, "ok");
+      log(`  ✨ [${tag}] 范围内 ${skipped} 个分区包指纹与远端一致，0 改动跳过。`, "ok");
     }
 
-    const keepFiles = new Set(Object.values(nextManifestEntries).map((e) => e.archiveFile));
+    const keepFiles = new Set();
+    for (const e of Object.values(nextManifestEntries)) {
+      for (const fn of getEntryRemoteFilenames(e)) keepFiles.add(fn);
+    }
     let deleted = 0;
-    for (const prev of Object.values(cloudEntries)) {
-      if (prev && prev.archiveFile && !keepFiles.has(prev.archiveFile)) {
-        try {
-          const safeOld = validateSafeArchiveFilename(prev.archiveFile);
-          await backend.deleteFile(`${remoteBundleSubpath}/${safeOld}`);
-          deleted += 1;
-        } catch {}
+    if (!isPartialScope) {
+      for (const prev of Object.values(cloudEntries)) {
+        for (const fn of getEntryRemoteFilenames(prev)) {
+          if (!keepFiles.has(fn)) {
+            try {
+              await backend.deleteFile(`${remoteBundleSubpath}/${fn}`);
+              deleted += 1;
+            } catch {}
+          }
+        }
       }
     }
 
@@ -1199,7 +1432,7 @@ export async function syncBundledDir({
       const manifestOut = path.join(workDir, UNIVERSAL_MANIFEST);
       fs.writeFileSync(
         manifestOut,
-        JSON.stringify({ version: 1, strategy, updatedAtUtc: nowIso, entries: nextManifestEntries }, null, 2),
+        JSON.stringify({ version: 2, strategy, maxPackBytes, updatedAtUtc: nowIso, entries: nextManifestEntries }, null, 2),
         "utf8"
       );
       await backend.uploadFile(manifestOut, manifestRemote, { quiet: true });
@@ -1218,6 +1451,7 @@ export async function syncBundledDir({
     let skipped = 0;
 
     for (const [key, cEntry] of Object.entries(cloudEntries)) {
+      if (!isCloudEntryInScope(cEntry)) continue;
       const lEntry = localEntries.get(key);
       if (lEntry && lEntry.fingerprint === cEntry.fingerprint) {
         skipped += 1;
@@ -1227,20 +1461,20 @@ export async function syncBundledDir({
     }
 
     if (toDownload.length > 0) {
-      log(`  📦 [${tag}] 正在极速拉取 ${toDownload.length} 个变更压缩包（跳过 ${skipped} 个一致包）...`, "info");
-      const safeFiles = toDownload.map((c) => validateSafeArchiveFilename(c.archiveFile));
-      if (safeFiles.length === 1) {
-        await backend.downloadFile(`${remoteBundleSubpath}/${safeFiles[0]}`, path.join(downloadDir, safeFiles[0]));
+      const allRemoteFiles = toDownload.flatMap(getEntryRemoteFilenames);
+      log(`  📦 [${tag}] 正在极速拉取 ${toDownload.length} 个变更分区包（${allRemoteFiles.length} 个块，跳过 ${skipped} 个一致包）...`, "info");
+      if (allRemoteFiles.length === 1) {
+        await backend.downloadFile(`${remoteBundleSubpath}/${allRemoteFiles[0]}`, path.join(downloadDir, allRemoteFiles[0]));
       } else {
-        await backend.copyDirFromRemote(remoteBundleSubpath, downloadDir, { filter: { includeFiles: safeFiles }, verbose: true });
+        await backend.copyDirFromRemote(remoteBundleSubpath, downloadDir, { filter: { includeFiles: allRemoteFiles }, verbose: true });
       }
       for (const cEntry of toDownload) {
-        const safeAf = validateSafeArchiveFilename(cEntry.archiveFile);
-        extractArchiveToDir(path.join(downloadDir, safeAf), localDir);
+        const assembled = materializeEntryArchivePath(downloadDir, cEntry, workDir);
+        extractArchiveToDir(assembled, localDir);
       }
-      log(`  ✅ [${tag}] 已解压还原 ${toDownload.length} 个归档包。`, "ok");
+      log(`  ✅ [${tag}] 已通过 SHA-256 校验并解压还原 ${toDownload.length} 个分区包。`, "ok");
     } else {
-      log(`  ✨ [${tag}] 本地 ${skipped} 个归档包已与远端完全一致。`, "ok");
+      log(`  ✨ [${tag}] 范围内 ${skipped} 个分区包已与远端完全一致。`, "ok");
     }
 
     return { ok: true, mode, uploaded: 0, downloaded: toDownload.length, merged: 0, skipped, deleted: 0 };
@@ -1257,30 +1491,34 @@ export async function syncBundledDir({
     for (const key of allKeys) {
       const lEntry = localEntries.get(key) || null;
       const cEntry = cloudEntries[key] || null;
+      if (!lEntry && cEntry && !isCloudEntryInScope(cEntry)) continue;
       if (cEntry && (!lEntry || lEntry.fingerprint !== cEntry.fingerprint)) {
-        needDownload.push(cEntry);
+        if (isCloudEntryInScope(cEntry)) needDownload.push(cEntry);
       }
     }
 
     if (needDownload.length > 0) {
-      log(`  📦 [${tag}] 正在并发拉取 ${needDownload.length} 个差异压缩包...`, "info");
-      const safeFiles = needDownload.map((c) => validateSafeArchiveFilename(c.archiveFile));
-      if (safeFiles.length === 1) {
-        await backend.downloadFile(`${remoteBundleSubpath}/${safeFiles[0]}`, path.join(downloadDir, safeFiles[0]));
+      const allRemoteFiles = needDownload.flatMap(getEntryRemoteFilenames);
+      log(`  📦 [${tag}] 正在并发拉取 ${needDownload.length} 个差异分区包（${allRemoteFiles.length} 个块）...`, "info");
+      if (allRemoteFiles.length === 1) {
+        await backend.downloadFile(`${remoteBundleSubpath}/${allRemoteFiles[0]}`, path.join(downloadDir, allRemoteFiles[0]));
       } else {
-        await backend.copyDirFromRemote(remoteBundleSubpath, downloadDir, { filter: { includeFiles: safeFiles }, verbose: true });
+        await backend.copyDirFromRemote(remoteBundleSubpath, downloadDir, { filter: { includeFiles: allRemoteFiles }, verbose: true });
       }
     }
 
-    const mergedManifestEntries = {};
+    const mergedManifestEntries = { ...cloudEntries };
     let uploaded = 0;
     let downloaded = 0;
     let merged = 0;
     let skipped = 0;
+    let totalStagedParts = 0;
+    const mergedKeys = new Set();
 
     for (const key of allKeys) {
       const lEntry = localEntries.get(key) || null;
       const cEntry = cloudEntries[key] || null;
+      if (!lEntry && cEntry && !isCloudEntryInScope(cEntry)) continue;
 
       if (lEntry && cEntry && lEntry.fingerprint === cEntry.fingerprint) {
         mergedManifestEntries[key] = cEntry;
@@ -1288,38 +1526,46 @@ export async function syncBundledDir({
         continue;
       }
       if (lEntry && !cEntry) {
-        const packed = packOne(lEntry, path.join(uploadDir, lEntry.archiveFile));
-        mergedManifestEntries[key] = makeEntryMeta(lEntry, packed.archiveBytes);
+        const packed = await stageOne(lEntry);
+        totalStagedParts += packed.stagedParts;
+        mergedManifestEntries[key] = makeEntryMeta(lEntry, packed);
         uploaded += 1;
         continue;
       }
       if (!lEntry && cEntry) {
-        const safeAf = validateSafeArchiveFilename(cEntry.archiveFile);
-        extractArchiveToDir(path.join(downloadDir, safeAf), localDir);
+        const assembled = materializeEntryArchivePath(downloadDir, cEntry, workDir);
+        extractArchiveToDir(assembled, localDir);
         mergedManifestEntries[key] = cEntry;
         downloaded += 1;
         continue;
       }
+      if (!isCloudEntryInScope(cEntry)) {
+        // Local has newer in-window file for this key; keep existing cloud entry merged cleanly
+        const packed = await stageOne(lEntry);
+        totalStagedParts += packed.stagedParts;
+        mergedManifestEntries[key] = makeEntryMeta(lEntry, packed);
+        uploaded += 1;
+        continue;
+      }
 
-      // Both exist with different fingerprints -> file-level newer-mtime union merge!
-      const safeAf = validateSafeArchiveFilename(cEntry.archiveFile);
-      mergeDirWithArchive(localDir, path.join(downloadDir, safeAf));
+      const assembled = materializeEntryArchivePath(downloadDir, cEntry, workDir);
+      mergeDirWithArchive(localDir, assembled);
+      mergedKeys.add(key);
       merged += 1;
     }
 
-    // Re-scan merged keys so merged archives reflect the exact union state
-    if (merged > 0) {
+    if (mergedKeys.size > 0) {
       const refreshedEntries = scanUniversalBundleEntries(localDir, scanOpts);
-      for (const key of allKeys) {
-        if (mergedManifestEntries[key]) continue;
+      for (const key of mergedKeys) {
         const rEntry = refreshedEntries.get(key);
         const cEntry = cloudEntries[key];
         if (rEntry) {
           if (cEntry && rEntry.fingerprint === cEntry.fingerprint) {
             mergedManifestEntries[key] = cEntry;
           } else {
-            const packed = packOne(rEntry, path.join(uploadDir, rEntry.archiveFile));
-            mergedManifestEntries[key] = makeEntryMeta(rEntry, packed.archiveBytes);
+            const packed = await stageOne(rEntry);
+            totalStagedParts += packed.stagedParts;
+            mergedManifestEntries[key] = makeEntryMeta(rEntry, packed);
             uploaded += 1;
           }
         } else if (cEntry) {
@@ -1328,21 +1574,21 @@ export async function syncBundledDir({
       }
     }
 
-    if (uploaded > 0) {
-      log(`  📦 [${tag}] 正在上传 ${uploaded} 个合并/新增压缩包...`, "info");
+    if (uploaded > 0 && totalStagedParts > 0) {
+      log(`  📦 [${tag}] 正在上传 ${uploaded} 个合并/新增分区包（${totalStagedParts} 个块）...`, "info");
       await backend.copyDirToRemote(uploadDir, remoteBundleSubpath, { verbose: true });
     }
     if (uploaded > 0 || merged > 0) {
       const manifestOut = path.join(workDir, UNIVERSAL_MANIFEST);
       fs.writeFileSync(
         manifestOut,
-        JSON.stringify({ version: 1, strategy, updatedAtUtc: nowIso, entries: mergedManifestEntries }, null, 2),
+        JSON.stringify({ version: 2, strategy, maxPackBytes, updatedAtUtc: nowIso, entries: mergedManifestEntries }, null, 2),
         "utf8"
       );
       await backend.uploadFile(manifestOut, manifestRemote, { quiet: true });
     }
 
-    log(`  ✅ [${tag}] 归档合并完成：上传 ${uploaded}、下载 ${downloaded}、双向合并 ${merged}、跳过一致 ${skipped}。`, "ok");
+    log(`  ✅ [${tag}] 分区合并完成：上传 ${uploaded}、下载 ${downloaded}、双向合并 ${merged}、跳过一致 ${skipped}。`, "ok");
     return { ok: true, mode, uploaded, downloaded, merged, skipped, deleted: 0 };
   }
 

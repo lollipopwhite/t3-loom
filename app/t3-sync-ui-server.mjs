@@ -12,7 +12,15 @@ import zlib from "node:zlib";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { syncScratchBundles, syncBundledDir, parseTarGzBuffer } from "./t3-scratch-bundle.mjs";
+import {
+  syncScratchBundles,
+  syncBundledDir,
+  scanScratchEntries,
+  scanUniversalBundleEntries,
+  parseTarGzBuffer,
+  splitBufferIntoParts,
+  reassembleVerifiedParts,
+} from "./t3-scratch-bundle.mjs";
 import {
   createStorageBackend,
   readS3Secrets,
@@ -194,6 +202,9 @@ function defaultConfig() {
     syncScratch: true,
     syncScratchBundle: true,
     fastBundleAll: true,
+    maxPackSizeMB: 30,
+    syncTimeWindowDays: 0,
+    scratchSelectedFolders: null,
     scratchMaxFileSize: "25M",
     scratchExtraExcludes: "",
     excludeBrainTemp: true,
@@ -283,6 +294,10 @@ function loadConfig() {
       if (typeof p.syncScratch === "boolean") cfg.syncScratch = p.syncScratch;
       if (typeof p.syncScratchBundle === "boolean") cfg.syncScratchBundle = p.syncScratchBundle;
       if (typeof p.fastBundleAll === "boolean") cfg.fastBundleAll = p.fastBundleAll;
+      if (Number.isFinite(Number(p.maxPackSizeMB))) cfg.maxPackSizeMB = Math.max(5, Math.min(200, Number(p.maxPackSizeMB)));
+      if (Number.isFinite(Number(p.syncTimeWindowDays))) cfg.syncTimeWindowDays = Math.max(0, Math.min(3650, Math.floor(Number(p.syncTimeWindowDays))));
+      if (p.scratchSelectedFolders === null) cfg.scratchSelectedFolders = null;
+      else if (Array.isArray(p.scratchSelectedFolders)) cfg.scratchSelectedFolders = p.scratchSelectedFolders.map((x) => String(x));
       if (typeof p.scratchMaxFileSize === "string") cfg.scratchMaxFileSize = p.scratchMaxFileSize.trim();
       if (typeof p.scratchExtraExcludes === "string") cfg.scratchExtraExcludes = p.scratchExtraExcludes;
       if (typeof p.excludeBrainTemp === "boolean") cfg.excludeBrainTemp = p.excludeBrainTemp;
@@ -951,6 +966,17 @@ function brainFilterSpec(cfg) {
     : { rules: [] };
 }
 
+function getMaxPackBytes(cfg) {
+  return Math.max(5, Math.min(200, Number(cfg.maxPackSizeMB) || 30)) * 1024 * 1024;
+}
+
+function getEffectiveSinceMs(cfg, forceAll = false) {
+  if (forceAll) return 0;
+  const days = Number(cfg.syncTimeWindowDays) || 0;
+  if (days <= 0) return 0;
+  return Date.now() - days * 86400 * 1000;
+}
+
 async function uploadDatabaseSmart(sourceDbDir, backend, cfg, stage) {
   const dbStage = path.join(stage, `db-up-${crypto.randomBytes(3).toString("hex")}`);
   copySqliteTriplet(sourceDbDir, dbStage, "statev2.sqlite");
@@ -960,14 +986,53 @@ async function uploadDatabaseSmart(sourceDbDir, backend, cfg, stage) {
   if (cfg.fastBundleAll !== false) {
     const rawBuf = fs.readFileSync(sqliteFile);
     const gzBuf = zlib.gzipSync(rawBuf, { level: 3 });
+    const maxPackBytes = getMaxPackBytes(cfg);
+    const split = splitBufferIntoParts(gzBuf, "statev2.sqlite.gz", maxPackBytes);
     const gzDir = path.join(stage, `db-gz-${crypto.randomBytes(3).toString("hex")}`);
     fs.mkdirSync(gzDir, { recursive: true });
-    fs.writeFileSync(path.join(gzDir, "statev2.sqlite.gz"), gzBuf);
+
+    let resumedParts = 0;
+    let stagedParts = 0;
+    for (const part of split.parts) {
+      if (split.chunked) {
+        try {
+          if (await backend.pathExists(`db/${part.filename}`)) {
+            resumedParts += 1;
+            continue;
+          }
+        } catch {}
+      }
+      fs.writeFileSync(path.join(gzDir, part.filename), part.data);
+      stagedParts += 1;
+    }
+
+    const chunkNote = split.chunked
+      ? `，切分为 ${split.parts.length} 个 ≤${Math.round(maxPackBytes / 1048576)}MB 分块${resumedParts > 0 ? `（续传跳过 ${resumedParts} 块）` : ""}`
+      : "";
     logInfo(
-      `  🗜️ 数据库已压缩：${(rawBuf.length / 1048576).toFixed(2)} MB → ${(gzBuf.length / 1048576).toFixed(2)} MB（节省 ${Math.max(0, Math.round((1 - gzBuf.length / rawBuf.length) * 100))}%），正在上传...`,
+      `  🗜️ 数据库已压缩：${(rawBuf.length / 1048576).toFixed(2)} MB → ${(gzBuf.length / 1048576).toFixed(2)} MB（节省 ${Math.max(0, Math.round((1 - gzBuf.length / rawBuf.length) * 100))}%${chunkNote}），正在上传...`,
       "info"
     );
-    await backend.syncDirToRemote(gzDir, "db", { verbose: true });
+
+    if (stagedParts > 0) {
+      await backend.copyDirToRemote(gzDir, "db", { verbose: true });
+    }
+
+    // Write db-manifest.json LAST so partial uploads never corrupt remote state
+    const dbManifest = {
+      version: 2,
+      format: "gzip-parts",
+      rawBytes: rawBuf.length,
+      totalBytes: split.totalBytes,
+      fullSha256: split.fullSha256,
+      chunked: split.chunked,
+      maxPackBytes,
+      parts: split.parts.map((p) => ({ index: p.index, filename: p.filename, sizeBytes: p.sizeBytes, sha256: p.sha256 })),
+      updatedAtUtc: new Date().toISOString(),
+    };
+    const manifestPath = path.join(stage, `db-manifest-${crypto.randomBytes(3).toString("hex")}.json`);
+    writeJsonUtf8(manifestPath, dbManifest);
+    await backend.uploadFile(manifestPath, "db/db-manifest.json", { quiet: true });
   } else {
     await backend.syncDirToRemote(dbStage, "db", { verbose: true });
   }
@@ -975,8 +1040,38 @@ async function uploadDatabaseSmart(sourceDbDir, backend, cfg, stage) {
 
 async function downloadDatabaseSmart(backend, dstDir) {
   fs.mkdirSync(dstDir, { recursive: true });
-  const gzPath = path.join(dstDir, "statev2.sqlite.gz");
   const rawPath = path.join(dstDir, "statev2.sqlite");
+
+  // 1. Check v1.4 chunked/verified db-manifest.json first
+  const tmpManifest = path.join(dstDir, "db-manifest.json");
+  const gotManifest = await backend.downloadFile("db/db-manifest.json", tmpManifest, { optional: true, quiet: true });
+  if (gotManifest && fs.existsSync(tmpManifest)) {
+    const manifest = readJsonIfExists(tmpManifest);
+    if (manifest && Array.isArray(manifest.parts) && manifest.parts.length > 0) {
+      const partFiles = manifest.parts.map((p) => p.filename);
+      const partsDir = path.join(dstDir, "parts");
+      fs.mkdirSync(partsDir, { recursive: true });
+      if (partFiles.length === 1) {
+        await backend.downloadFile(`db/${partFiles[0]}`, path.join(partsDir, partFiles[0]));
+      } else {
+        logInfo(`  📦 正在并发拉取数据库 ${partFiles.length} 个分块并校验 SHA-256...`, "info");
+        await backend.copyDirFromRemote("db", partsDir, { filter: { includeFiles: partFiles }, verbose: true });
+      }
+      const gzBuf = reassembleVerifiedParts(partsDir, manifest.parts, manifest.fullSha256 || "");
+      const rawBuf = zlib.gunzipSync(gzBuf);
+      fs.writeFileSync(rawPath, rawBuf);
+      fs.rmSync(partsDir, { recursive: true, force: true });
+      fs.rmSync(tmpManifest, { force: true });
+      logInfo(
+        `  🗜️ 数据库分块 SHA-256 校验通过并解压：${(gzBuf.length / 1048576).toFixed(2)} MB → ${(rawBuf.length / 1048576).toFixed(2)} MB`,
+        "ok"
+      );
+      return rawPath;
+    }
+  }
+
+  // 2. Fallback to v1.3 single statev2.sqlite.gz
+  const gzPath = path.join(dstDir, "statev2.sqlite.gz");
   const gotGz = await backend.downloadFile("db/statev2.sqlite.gz", gzPath, { optional: true, quiet: true });
   if (gotGz && fs.existsSync(gzPath) && fs.statSync(gzPath).size > 0) {
     const gzBuf = fs.readFileSync(gzPath);
@@ -989,6 +1084,8 @@ async function downloadDatabaseSmart(backend, dstDir) {
     );
     return rawPath;
   }
+
+  // 3. Fallback to legacy uncompressed db/statev2.sqlite
   await backend.copyDirFromRemote("db", dstDir, { verbose: true });
   return rawPath;
 }
@@ -1002,10 +1099,12 @@ async function syncDirSmart({
   cfg,
   filter = undefined,
   strategy = "sharded",
+  sinceMs = 0,
   label = "",
   stage,
 }) {
   const useBundle = cfg.fastBundleAll !== false;
+  const maxPackBytes = getMaxPackBytes(cfg);
   if (useBundle) {
     if (mode === "push") {
       if (!fs.existsSync(localDir)) return;
@@ -1016,6 +1115,8 @@ async function syncDirSmart({
         backend,
         filter,
         strategy,
+        maxPackBytes,
+        sinceMs,
         stageDir: stage,
         label,
         log: logInfo,
@@ -1030,6 +1131,8 @@ async function syncDirSmart({
         backend,
         filter,
         strategy,
+        maxPackBytes,
+        sinceMs,
         stageDir: stage,
         label,
         log: logInfo,
@@ -1050,6 +1153,8 @@ async function syncDirSmart({
         backend,
         filter,
         strategy,
+        maxPackBytes,
+        sinceMs,
         stageDir: stage,
         label,
         log: logInfo,
@@ -1066,6 +1171,8 @@ async function syncDirSmart({
           backend,
           filter,
           strategy,
+          maxPackBytes,
+          sinceMs,
           stageDir: stage,
           label,
           log: logInfo,
@@ -1114,7 +1221,7 @@ function buildBackend(cfg, rcloneExe = findRcloneExe()) {
 // Generic Multi-Agent Sync Helpers (Push / Pull / Merge across All Backends)
 // ---------------------------------------------------------------------------
 
-async function syncAllAgents(mode, backend, cfg, stage) {
+async function syncAllAgents(mode, backend, cfg, stage, { sinceMs = 0 } = {}) {
   // 1. Antigravity (special handling for brain exclusions + conversation_summaries.db)
   if (cfg.agents && cfg.agents.antigravity) {
     logInfo("  ✨ 同步 Antigravity 会话数据...", "info");
@@ -1143,6 +1250,7 @@ async function syncAllAgents(mode, backend, cfg, stage) {
                 cfg,
                 filter,
                 strategy,
+                sinceMs,
                 label: `Antigravity/${sub}`,
                 stage,
               });
@@ -1175,6 +1283,7 @@ async function syncAllAgents(mode, backend, cfg, stage) {
               cfg,
               filter,
               strategy,
+              sinceMs,
               label: `Antigravity/${sub}`,
               stage,
             });
@@ -1214,6 +1323,7 @@ async function syncAllAgents(mode, backend, cfg, stage) {
             cfg,
             filter,
             strategy,
+            sinceMs,
             label: `Antigravity/${sub}`,
             stage,
           });
@@ -1257,19 +1367,19 @@ async function syncAllAgents(mode, backend, cfg, stage) {
       if (mode === "push") {
         if (hasLocal) {
           if (!anyFound) { logInfo(`  ${spec.icon} 同步 ${spec.name} 会话...`, "info"); anyFound = true; }
-          await syncDirSmart({ mode: "push", localDir: d.local, legacyRemotePath: rPath, bundleRemotePath: bPath, backend, cfg, filter, strategy: "per-folder", label: spec.name, stage });
+          await syncDirSmart({ mode: "push", localDir: d.local, legacyRemotePath: rPath, bundleRemotePath: bPath, backend, cfg, filter, strategy: "per-folder", sinceMs, label: spec.name, stage });
         }
       } else if (mode === "pull") {
         const hasRemote = (await backend.pathExists(bPath)) || (await backend.pathExists(rPath));
         if (hasRemote) {
           if (!anyFound) { logInfo(`  ${spec.icon} 拉取 ${spec.name} 会话...`, "info"); anyFound = true; }
-          await syncDirSmart({ mode: "pull", localDir: d.local, legacyRemotePath: rPath, bundleRemotePath: bPath, backend, cfg, filter, strategy: "per-folder", label: spec.name, stage });
+          await syncDirSmart({ mode: "pull", localDir: d.local, legacyRemotePath: rPath, bundleRemotePath: bPath, backend, cfg, filter, strategy: "per-folder", sinceMs, label: spec.name, stage });
         }
       } else if (mode === "merge") {
         const hasRemote = (await backend.pathExists(bPath)) || (await backend.pathExists(rPath));
         if (hasRemote || hasLocal) {
           if (!anyFound) { logInfo(`  ${spec.icon} 双向合并 ${spec.name} 会话...`, "info"); anyFound = true; }
-          await syncDirSmart({ mode: "merge", localDir: d.local, legacyRemotePath: rPath, bundleRemotePath: bPath, backend, cfg, filter, strategy: "per-folder", label: spec.name, stage });
+          await syncDirSmart({ mode: "merge", localDir: d.local, legacyRemotePath: rPath, bundleRemotePath: bPath, backend, cfg, filter, strategy: "per-folder", sinceMs, label: spec.name, stage });
         }
       }
     }
@@ -1446,44 +1556,246 @@ function runAutoPathRemap(cfg, remoteMeta) {
   }
 }
 
-async function publishSyncMeta(backend, stageDir, actionLabel) {
-  const now = new Date();
-  const fp = getDbFingerprint(T3_USERDATA);
-  const localInfo = inspectLocalDb(path.join(T3_USERDATA, "statev2.sqlite"));
-  const syncId = `${now.toISOString().replace(/[-:]/g, "").slice(0, 15)}Z_${os.hostname()}_${crypto.randomBytes(4).toString("hex")}`;
-  const meta = {
-    SyncId: syncId,
-    MachineName: os.hostname(),
-    UserName: os.userInfo().username,
-    UserProfile: USER_PROFILE,
-    BackendType: backend.type,
-    LastAction: actionLabel,
-    PushedAtUtc: now.toISOString(),
-    PushedAtLocal: formatLocalTime(now),
-    DbLastWriteUtc: (getLatestDbWriteTime(T3_USERDATA) || now).toISOString(),
-    DbFingerprint: fp,
-    DbSizeBytes: fs.statSync(path.join(T3_USERDATA, "statev2.sqlite")).size,
-    DbMaxMigrationId: localInfo.maxMigrationId,
-  };
-  const metaStage = path.join(stageDir, "sync-meta.json");
-  writeJsonUtf8(metaStage, meta);
-  await backend.uploadFile(metaStage, "sync-meta.json", { quiet: true });
+function buildPartitionsInfo(cfg = loadConfig(), remoteMeta = null) {
+  const sinceMs = getEffectiveSinceMs(cfg, false);
+  const sinceSec = sinceMs > 0 ? Math.floor(sinceMs / 1000) : 0;
+  const maxPackBytes = getMaxPackBytes(cfg);
+  const remoteParts = (remoteMeta && remoteMeta.Partitions && typeof remoteMeta.Partitions === "object")
+    ? remoteMeta.Partitions
+    : {};
 
-  writeJsonUtf8(LOCAL_STATE_FILE, {
-    LastSyncId: syncId,
-    LastDbFingerprint: fp,
-    LastAction: actionLabel,
-    LastActionAt: formatLocalTime(now),
-    RemoteRoot: backend.displayTarget,
-    BackendType: backend.type,
+  const sumEntries = (entriesMap) => {
+    let files = 0;
+    let bytes = 0;
+    let maxM = 0;
+    for (const e of entriesMap.values()) {
+      files += e.fileCount || 0;
+      bytes += e.rawBytes || 0;
+      const m = e.latestMtimeSec || 0;
+      if (m > maxM) maxM = m;
+    }
+    return { files, mb: Number((bytes / 1048576).toFixed(2)), latestMtimeSec: maxM };
+  };
+
+  // 1. DB
+  const dbPath = path.join(T3_USERDATA, "statev2.sqlite");
+  const dbExists = fs.existsSync(dbPath);
+  const dbBytes = dbExists ? fs.statSync(dbPath).size : 0;
+  const dbMtime = dbExists ? getLatestDbWriteTime(T3_USERDATA) : null;
+
+  // 2. Attachments + browser-artifacts
+  let attTotalF = 0, attTotalB = 0, attScopedF = 0, attScopedB = 0;
+  for (const f of ["attachments", "browser-artifacts"]) {
+    const dir = path.join(T3_USERDATA, f);
+    if (!fs.existsSync(dir)) continue;
+    const allM = scanUniversalBundleEntries(dir, { strategy: "sharded", maxPackBytes, sinceMs: 0 });
+    const scM = sinceMs > 0 ? scanUniversalBundleEntries(dir, { strategy: "sharded", maxPackBytes, sinceMs }) : allM;
+    for (const e of allM.values()) { attTotalF += e.fileCount; attTotalB += e.rawBytes; }
+    for (const e of scM.values()) { attScopedF += e.fileCount; attScopedB += e.rawBytes; }
+  }
+
+  // 3. Settings
+  const setFiles = settingsFilesList(cfg).filter((f) => fs.existsSync(path.join(T3_USERDATA, f)));
+  let setBytes = 0;
+  for (const f of setFiles) setBytes += fs.statSync(path.join(T3_USERDATA, f)).size;
+
+  // 4. Agents
+  let agTotalF = 0, agTotalB = 0, agScopedF = 0, agScopedB = 0;
+  if (cfg.agents && cfg.agents.antigravity) {
+    const agRoot = path.join(T3_USERDATA, "providers", "antigravity");
+    if (fs.existsSync(agRoot)) {
+      for (const hd of fs.readdirSync(agRoot, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+        const acp = path.join(agRoot, hd.name, "antigravity-acp");
+        if (!fs.existsSync(acp)) continue;
+        for (const [sub, strategy] of [["conversations", "sharded"], ["brain", "per-folder"], ["annotations", "sharded"]]) {
+          const d = path.join(acp, sub);
+          if (!fs.existsSync(d)) continue;
+          const filter = sub === "brain" ? brainFilterSpec(cfg) : undefined;
+          const allM = scanUniversalBundleEntries(d, { filter, strategy, maxPackBytes, sinceMs: 0 });
+          const scM = sinceMs > 0 ? scanUniversalBundleEntries(d, { filter, strategy, maxPackBytes, sinceMs }) : allM;
+          for (const e of allM.values()) { agTotalF += e.fileCount; agTotalB += e.rawBytes; }
+          for (const e of scM.values()) { agScopedF += e.fileCount; agScopedB += e.rawBytes; }
+        }
+      }
+    }
+  }
+  for (const spec of AGENT_SPECS) {
+    if (spec.id === "antigravity" || !cfg.agents || !cfg.agents[spec.id]) continue;
+    const filter = agentExcludeFilterSpec(spec);
+    for (const d of spec.dirs || []) {
+      if (!fs.existsSync(d.local)) continue;
+      const allM = scanUniversalBundleEntries(d.local, { filter, strategy: "per-folder", maxPackBytes, sinceMs: 0 });
+      const scM = sinceMs > 0 ? scanUniversalBundleEntries(d.local, { filter, strategy: "per-folder", maxPackBytes, sinceMs }) : allM;
+      for (const e of allM.values()) { agTotalF += e.fileCount; agTotalB += e.rawBytes; }
+      for (const e of scM.values()) { agScopedF += e.fileCount; agScopedB += e.rawBytes; }
+    }
+  }
+
+  // 5. Scratch folders (individual folder list for selective checklist)
+  const scratchMap = scanScratchEntries(T3_SCRATCH, {
+    scratchMaxFileSize: cfg.scratchMaxFileSize,
+    scratchExtraExcludes: cfg.scratchExtraExcludes,
   });
-  return syncId;
+  const selSet = Array.isArray(cfg.scratchSelectedFolders) ? new Set(cfg.scratchSelectedFolders) : null;
+  const scratchFolders = [];
+  let scrTotalF = 0, scrTotalB = 0, scrScopedF = 0, scrScopedB = 0;
+
+  for (const [key, entry] of scratchMap.entries()) {
+    let maxM = 0;
+    for (const f of entry.files) if (f.mtimeSec > maxM) maxM = f.mtimeSec;
+    const inWindow = sinceSec <= 0 || maxM >= sinceSec;
+    const selected = selSet === null ? true : selSet.has(key);
+    scrTotalF += entry.fileCount;
+    scrTotalB += entry.rawBytes;
+    if (inWindow && selected) {
+      scrScopedF += entry.fileCount;
+      scrScopedB += entry.rawBytes;
+    }
+    scratchFolders.push({
+      key,
+      name: key === "__root_files__" ? "(Scratch Root Files)" : entry.name,
+      fileCount: entry.fileCount,
+      sizeMB: Number((entry.rawBytes / 1048576).toFixed(2)),
+      updatedMs: maxM * 1000,
+      updatedLocal: maxM > 0 ? formatLocalTime(new Date(maxM * 1000)) : "-",
+      inWindow,
+      selected,
+    });
+  }
+  scratchFolders.sort((a, b) => b.updatedMs - a.updatedMs);
+
+  const partitions = [
+    {
+      id: "db",
+      enabled: true,
+      alwaysFull: true,
+      totalFiles: dbExists ? 1 : 0,
+      totalMB: Number((dbBytes / 1048576).toFixed(2)),
+      scopedFiles: dbExists ? 1 : 0,
+      scopedMB: Number((dbBytes / 1048576).toFixed(2)),
+      updatedLocal: dbMtime ? formatLocalTime(dbMtime) : "-",
+      remoteSyncedAt: (remoteParts.db && remoteParts.db.syncedAtLocal) || (remoteMeta && remoteMeta.PushedAtLocal) || "",
+    },
+    {
+      id: "attachments",
+      enabled: !!cfg.syncAttachments,
+      totalFiles: attTotalF,
+      totalMB: Number((attTotalB / 1048576).toFixed(2)),
+      scopedFiles: attScopedF,
+      scopedMB: Number((attScopedB / 1048576).toFixed(2)),
+      remoteSyncedAt: (remoteParts.attachments && remoteParts.attachments.syncedAtLocal) || "",
+    },
+    {
+      id: "settings",
+      enabled: !!cfg.syncSettings,
+      totalFiles: setFiles.length,
+      totalMB: Number((setBytes / 1048576).toFixed(3)),
+      scopedFiles: setFiles.length,
+      scopedMB: Number((setBytes / 1048576).toFixed(3)),
+      remoteSyncedAt: (remoteParts.settings && remoteParts.settings.syncedAtLocal) || "",
+    },
+    {
+      id: "agents",
+      enabled: Object.values(cfg.agents || {}).some(Boolean),
+      totalFiles: agTotalF,
+      totalMB: Number((agTotalB / 1048576).toFixed(2)),
+      scopedFiles: agScopedF,
+      scopedMB: Number((agScopedB / 1048576).toFixed(2)),
+      remoteSyncedAt: (remoteParts.agents && remoteParts.agents.syncedAtLocal) || "",
+    },
+    {
+      id: "scratch",
+      enabled: !!cfg.syncScratch,
+      totalFiles: scrTotalF,
+      totalMB: Number((scrTotalB / 1048576).toFixed(2)),
+      scopedFiles: scrScopedF,
+      scopedMB: Number((scrScopedB / 1048576).toFixed(2)),
+      remoteSyncedAt: (remoteParts.scratch && remoteParts.scratch.syncedAtLocal) || "",
+    },
+  ];
+
+  return {
+    syncTimeWindowDays: cfg.syncTimeWindowDays || 0,
+    maxPackSizeMB: cfg.maxPackSizeMB || 30,
+    partitions,
+    scratchFolders,
+  };
 }
 
-async function executeJob(action) {
+async function publishSyncMeta(backend, stageDir, actionLabel, { remoteMeta = null, syncedPartitions = ["db"], dbUpdated = true } = {}) {
+  const now = new Date();
+  const nowLocal = formatLocalTime(now);
+  const nowIso = now.toISOString();
+  const prevParts = (remoteMeta && remoteMeta.Partitions && typeof remoteMeta.Partitions === "object")
+    ? { ...remoteMeta.Partitions }
+    : {};
+  for (const pId of syncedPartitions) {
+    prevParts[pId] = {
+      syncedAtUtc: nowIso,
+      syncedAtLocal: nowLocal,
+      machineName: os.hostname(),
+      action: actionLabel,
+    };
+  }
+
+  let meta;
+  let syncId;
+  if (dbUpdated) {
+    const fp = getDbFingerprint(T3_USERDATA);
+    const localInfo = inspectLocalDb(path.join(T3_USERDATA, "statev2.sqlite"));
+    syncId = `${nowIso.replace(/[-:]/g, "").slice(0, 15)}Z_${os.hostname()}_${crypto.randomBytes(4).toString("hex")}`;
+    meta = {
+      ...(remoteMeta && typeof remoteMeta === "object" ? remoteMeta : {}),
+      SyncId: syncId,
+      MachineName: os.hostname(),
+      UserName: os.userInfo().username,
+      UserProfile: USER_PROFILE,
+      BackendType: backend.type,
+      LastAction: actionLabel,
+      PushedAtUtc: nowIso,
+      PushedAtLocal: nowLocal,
+      DbLastWriteUtc: (getLatestDbWriteTime(T3_USERDATA) || now).toISOString(),
+      DbFingerprint: fp,
+      DbSizeBytes: fs.statSync(path.join(T3_USERDATA, "statev2.sqlite")).size,
+      DbMaxMigrationId: localInfo.maxMigrationId,
+      Partitions: prevParts,
+    };
+    writeJsonUtf8(LOCAL_STATE_FILE, {
+      LastSyncId: syncId,
+      LastDbFingerprint: fp,
+      LastAction: actionLabel,
+      LastActionAt: nowLocal,
+      RemoteRoot: backend.displayTarget,
+      BackendType: backend.type,
+    });
+  } else {
+    // Non-DB single-partition sync: preserve existing DB SyncId & DbFingerprint untouched!
+    syncId = (remoteMeta && remoteMeta.SyncId) || "";
+    meta = {
+      ...(remoteMeta && typeof remoteMeta === "object" ? remoteMeta : {}),
+      BackendType: backend.type,
+      Partitions: prevParts,
+    };
+  }
+
+  const metaStage = path.join(stageDir, `sync-meta-${crypto.randomBytes(3).toString("hex")}.json`);
+  writeJsonUtf8(metaStage, meta);
+  await backend.uploadFile(metaStage, "sync-meta.json", { quiet: true });
+  return syncId || nowLocal;
+}
+
+async function executeJob(action, { partition = "all", forceAll = false } = {}) {
   const cfg = loadConfig();
   const rcloneExe = findRcloneExe();
   const backend = buildBackend(cfg, rcloneExe);
+  const targetPartition = ["all", "db", "attachments", "settings", "agents", "scratch"].includes(partition) ? partition : "all";
+  const want = (p) => targetPartition === "all" || targetPartition === p;
+  const maxPackBytes = getMaxPackBytes(cfg);
+  const sinceMs = getEffectiveSinceMs(cfg, forceAll);
+  const selectedScratch = forceAll ? null : cfg.scratchSelectedFolders;
+  const scopeLabel = forceAll
+    ? "全量模式（忽略时间/目录筛选）"
+    : (sinceMs > 0 ? `最近 ${cfg.syncTimeWindowDays} 天` : "全部时间");
 
   if (action === "reconnect") {
     if (backend.type !== "gdrive") {
@@ -1503,8 +1815,8 @@ async function executeJob(action) {
   }
 
   const running = getRunningT3Processes();
-  if (running.length > 0) {
-    throw new Error(`T3 Code 正在运行（${running.map((p) => p.name).join(", ")}），请先彻底关闭后再同步。`);
+  if (running.length > 0 && (want("db") || want("agents"))) {
+    throw new Error(`T3 Code 正在运行（${running.map((p) => p.name).join(", ")}），请先彻底关闭后再同步数据库或 Agent。`);
   }
 
   const stage = path.join(os.tmpdir(), `t3-ui-${action}-${crypto.randomBytes(4).toString("hex")}`);
@@ -1517,276 +1829,350 @@ async function executeJob(action) {
     if (ok && fs.existsSync(tmpMeta)) remoteMeta = readJsonIfExists(tmpMeta);
   } catch {}
 
+  const syncedPartitions = [];
+  logInfo(`🧭 同步范围：分区=${targetPartition.toUpperCase()} · ${scopeLabel} · 单包上限=${cfg.maxPackSizeMB || 30} MB`, "info");
+
   try {
     if (action === "push") {
-      setProgress(10, `[1/6] 压缩 WAL 并上传 statev2.sqlite（${backend.label}）...`);
-      logInfo(`[1/6] 正在合并 WAL 并上传 statev2.sqlite 到 ${backend.label} (${backend.displayTarget})...`, "info");
-      await uploadDatabaseSmart(T3_USERDATA, backend, cfg, stage);
+      if (want("db")) {
+        setProgress(10, `[1/6] 压缩 WAL 并分块上传 statev2.sqlite（${backend.label}）...`);
+        logInfo(`[1/6] 正在合并 WAL 并上传 statev2.sqlite 到 ${backend.label} (${backend.displayTarget})...`, "info");
+        await uploadDatabaseSmart(T3_USERDATA, backend, cfg, stage);
+        syncedPartitions.push("db");
+      }
 
-      setProgress(28, "[2/6] 同步附件与截图...");
-      if (cfg.syncAttachments) {
-        logInfo("[2/6] 同步 attachments & browser-artifacts...", "info");
-        for (const f of ["attachments", "browser-artifacts"]) {
-          const d = path.join(T3_USERDATA, f);
-          if (fs.existsSync(d)) {
-            await syncDirSmart({
+      if (want("attachments")) {
+        setProgress(28, "[2/6] 同步附件与截图...");
+        if (cfg.syncAttachments || targetPartition === "attachments") {
+          logInfo("[2/6] 同步 attachments & browser-artifacts...", "info");
+          for (const f of ["attachments", "browser-artifacts"]) {
+            const d = path.join(T3_USERDATA, f);
+            if (fs.existsSync(d)) {
+              await syncDirSmart({
+                mode: "push",
+                localDir: d,
+                legacyRemotePath: f,
+                bundleRemotePath: `${f}-bundles`,
+                backend,
+                cfg,
+                strategy: "sharded",
+                sinceMs,
+                label: f,
+                stage,
+              });
+            }
+          }
+          syncedPartitions.push("attachments");
+        } else {
+          logInfo("[2/6] 已跳过附件同步。");
+        }
+      }
+
+      if (want("settings")) {
+        setProgress(42, "[3/6] 同步设置文件...");
+        if (cfg.syncSettings || targetPartition === "settings") {
+          const files = settingsFilesList(cfg);
+          logInfo(`[3/6] 上传设置 (${files.join(", ")})...`, "info");
+          const cfgStage = path.join(stage, "settings");
+          fs.mkdirSync(cfgStage, { recursive: true });
+          for (const f of files) {
+            const s = path.join(T3_USERDATA, f);
+            if (fs.existsSync(s)) fs.copyFileSync(s, path.join(cfgStage, f));
+          }
+          await backend.syncDirToRemote(cfgStage, "settings");
+          syncedPartitions.push("settings");
+        } else {
+          logInfo("[3/6] 已跳过设置同步。");
+        }
+      }
+
+      if (want("agents")) {
+        setProgress(58, "[4/6] 同步已勾选的 Agent 会话数据...");
+        logInfo("[4/6] 正在同步已勾选的 Agent 上下文...", "info");
+        await syncAllAgents("push", backend, cfg, stage, { sinceMs });
+        syncedPartitions.push("agents");
+      }
+
+      if (want("scratch")) {
+        setProgress(80, "[5/6] 同步 Scratch 工作文件...");
+        if ((cfg.syncScratch || targetPartition === "scratch") && fs.existsSync(T3_SCRATCH)) {
+          if (cfg.syncScratchBundle) {
+            logInfo(`[5/6] 分区打包同步 Scratch（≤${cfg.maxPackSizeMB || 30}MB 分块 + 指纹增量，过滤依赖/编译产物/>${cfg.scratchMaxFileSize}）...`, "info");
+            await syncScratchBundles({
               mode: "push",
+              scratchDir: T3_SCRATCH,
+              backend,
+              scratchConfig: { scratchMaxFileSize: cfg.scratchMaxFileSize, scratchExtraExcludes: cfg.scratchExtraExcludes },
+              maxPackBytes,
+              sinceMs,
+              selectedFolders: selectedScratch,
+              stageDir: stage,
+              log: logInfo,
+            });
+          } else {
+            logInfo(`[5/6] 逐文件同步 scratch 文件（跳过 node_modules/build/>${cfg.scratchMaxFileSize}）...`, "info");
+            await backend.syncDirToRemote(T3_SCRATCH, "scratch", { filter: scratchFilterSpec(cfg), verbose: true });
+          }
+          syncedPartitions.push("scratch");
+        } else {
+          logInfo("[5/6] 已跳过 Scratch 文件。");
+        }
+      }
+
+      setProgress(95, "[6/6] 更新分区同步元数据...");
+      const syncId = await publishSyncMeta(backend, stage, "Push", {
+        remoteMeta,
+        syncedPartitions,
+        dbUpdated: syncedPartitions.includes("db"),
+      });
+      return `PUSH 上传完成！（${backend.label} · 分区: ${syncedPartitions.join(", ")} · ${syncId}）`;
+    }
+
+    if (action === "pull") {
+      if (want("db")) {
+        setProgress(10, `[1/6] 下载云端 statev2.sqlite 到临时区（${backend.label}）...`);
+        logInfo(`[1/6] 正在从 ${backend.label} 下载 statev2.sqlite...`, "info");
+        const dbStage = path.join(stage, "db");
+        const stagedDb = await downloadDatabaseSmart(backend, dbStage);
+        if (!fs.existsSync(stagedDb) || fs.statSync(stagedDb).size === 0) {
+          throw new Error("下载的 statev2.sqlite 为空或缺失，已中止且未改动本机数据库！");
+        }
+
+        setProgress(24, "[2/6] 自动备份本机旧库并应用新库...");
+        const bak = backupLocalState(cfg.maxLocalBackups);
+        if (bak) logInfo(`[2/6] 已自动备份本机旧库到 ${bak}`, "ok");
+        fs.mkdirSync(T3_USERDATA, { recursive: true });
+        copySqliteTriplet(dbStage, T3_USERDATA, "statev2.sqlite");
+        runAutoPathRemap(cfg, remoteMeta);
+        syncedPartitions.push("db");
+      }
+
+      if (want("attachments")) {
+        setProgress(42, "[3/6] 同步附件与截图...");
+        if (cfg.syncAttachments || targetPartition === "attachments") {
+          for (const f of ["attachments", "browser-artifacts"]) {
+            const d = path.join(T3_USERDATA, f);
+            await syncDirSmart({
+              mode: "pull",
               localDir: d,
               legacyRemotePath: f,
               bundleRemotePath: `${f}-bundles`,
               backend,
               cfg,
               strategy: "sharded",
+              sinceMs,
               label: f,
               stage,
             });
           }
-        }
-      } else {
-        logInfo("[2/6] 已跳过附件同步。");
-      }
-
-      setProgress(42, "[3/6] 同步设置文件...");
-      if (cfg.syncSettings) {
-        const files = settingsFilesList(cfg);
-        logInfo(`[3/6] 上传设置 (${files.join(", ")})...`, "info");
-        const cfgStage = path.join(stage, "settings");
-        fs.mkdirSync(cfgStage, { recursive: true });
-        for (const f of files) {
-          const s = path.join(T3_USERDATA, f);
-          if (fs.existsSync(s)) fs.copyFileSync(s, path.join(cfgStage, f));
-        }
-        await backend.syncDirToRemote(cfgStage, "settings");
-      } else {
-        logInfo("[3/6] 已跳过设置同步。");
-      }
-
-      setProgress(58, "[4/6] 同步已勾选的 Agent 会话数据...");
-      logInfo("[4/6] 正在同步已勾选的 Agent 上下文...", "info");
-      await syncAllAgents("push", backend, cfg, stage);
-
-      setProgress(80, "[5/6] 同步 Scratch 工作文件...");
-      if (cfg.syncScratch && fs.existsSync(T3_SCRATCH)) {
-        if (cfg.syncScratchBundle) {
-          logInfo(`[5/6] 打包极速同步 Scratch（每目录 .tar.gz + 指纹增量，过滤依赖/编译产物/>${cfg.scratchMaxFileSize}）...`, "info");
-          await syncScratchBundles({
-            mode: "push",
-            scratchDir: T3_SCRATCH,
-            backend,
-            scratchConfig: { scratchMaxFileSize: cfg.scratchMaxFileSize, scratchExtraExcludes: cfg.scratchExtraExcludes },
-            stageDir: stage,
-            log: logInfo,
-          });
-        } else {
-          logInfo(`[5/6] 逐文件同步 scratch 文件（跳过 node_modules/build/>${cfg.scratchMaxFileSize}）...`, "info");
-          await backend.syncDirToRemote(T3_SCRATCH, "scratch", { filter: scratchFilterSpec(cfg) });
-        }
-      } else {
-        logInfo("[5/6] 已跳过 Scratch 文件。");
-      }
-
-      setProgress(95, "[6/6] 更新云端同步元数据...");
-      const syncId = await publishSyncMeta(backend, stage, "Push");
-      return `PUSH 上传完成！（${backend.label} · SyncId: ${syncId}）`;
-    }
-
-    if (action === "pull") {
-      setProgress(10, `[1/6] 下载云端 statev2.sqlite 到临时区（${backend.label}）...`);
-      logInfo(`[1/6] 正在从 ${backend.label} 下载 statev2.sqlite...`, "info");
-      const dbStage = path.join(stage, "db");
-      const stagedDb = await downloadDatabaseSmart(backend, dbStage);
-      if (!fs.existsSync(stagedDb) || fs.statSync(stagedDb).size === 0) {
-        throw new Error("下载的 statev2.sqlite 为空或缺失，已中止且未改动本机数据库！");
-      }
-
-      setProgress(24, "[2/6] 自动备份本机旧库并应用新库...");
-      const bak = backupLocalState(cfg.maxLocalBackups);
-      if (bak) logInfo(`[2/6] 已自动备份本机旧库到 ${bak}`, "ok");
-      fs.mkdirSync(T3_USERDATA, { recursive: true });
-      copySqliteTriplet(dbStage, T3_USERDATA, "statev2.sqlite");
-      runAutoPathRemap(cfg, remoteMeta);
-
-      setProgress(42, "[3/6] 同步附件与截图...");
-      if (cfg.syncAttachments) {
-        for (const f of ["attachments", "browser-artifacts"]) {
-          const d = path.join(T3_USERDATA, f);
-          await syncDirSmart({
-            mode: "pull",
-            localDir: d,
-            legacyRemotePath: f,
-            bundleRemotePath: `${f}-bundles`,
-            backend,
-            cfg,
-            strategy: "sharded",
-            label: f,
-            stage,
-          });
+          syncedPartitions.push("attachments");
         }
       }
 
-      setProgress(55, "[4/6] 恢复设置文件...");
-      if (cfg.syncSettings && (await backend.pathExists("settings"))) {
-        const files = settingsFilesList(cfg);
-        const cfgStage = path.join(stage, "settings");
-        fs.mkdirSync(cfgStage, { recursive: true });
-        await backend.copyDirFromRemote("settings", cfgStage);
-        for (const f of files) {
-          const s = path.join(cfgStage, f);
-          if (fs.existsSync(s)) fs.copyFileSync(s, path.join(T3_USERDATA, f));
-        }
-      }
-
-      setProgress(70, "[5/6] 拉取已勾选的 Agent 会话数据...");
-      await syncAllAgents("pull", backend, cfg, stage);
-
-      setProgress(88, "[6/6] 同步 Scratch 工作文件...");
-      if (cfg.syncScratch) {
-        if (cfg.syncScratchBundle) {
-          logInfo("[6/6] 极速拉取 Scratch 归档（按目录指纹增量解压）...", "info");
-          const bRes = await syncScratchBundles({
-            mode: "pull",
-            scratchDir: T3_SCRATCH,
-            backend,
-            scratchConfig: { scratchMaxFileSize: cfg.scratchMaxFileSize, scratchExtraExcludes: cfg.scratchExtraExcludes },
-            stageDir: stage,
-            log: logInfo,
-          });
-          if (bRes.fallbackLegacy && (await backend.pathExists("scratch"))) {
-            logInfo("  ℹ️ 远端尚未生成归档包，自动兼容拉取旧版 scratch 目录...", "info");
-            fs.mkdirSync(T3_SCRATCH, { recursive: true });
-            await backend.copyDirFromRemote("scratch", T3_SCRATCH, { updateOnly: true, filter: scratchFilterSpec(cfg) });
-          }
-        } else if (await backend.pathExists("scratch")) {
-          fs.mkdirSync(T3_SCRATCH, { recursive: true });
-          await backend.copyDirFromRemote("scratch", T3_SCRATCH, { updateOnly: true, filter: scratchFilterSpec(cfg) });
-        }
-      }
-
-      const newFp = getDbFingerprint(T3_USERDATA);
-      writeJsonUtf8(LOCAL_STATE_FILE, {
-        LastSyncId: (remoteMeta && remoteMeta.SyncId) || `ui-pull-${Date.now()}`,
-        LastDbFingerprint: newFp,
-        LastAction: "Pull",
-        LastActionAt: formatLocalTime(new Date()),
-        RemoteRoot: backend.displayTarget,
-        BackendType: backend.type,
-      });
-      return `PULL 下载完成！（${backend.label}）现在可以打开 T3 Code 继续使用。`;
-    }
-
-    if (action === "merge") {
-      setProgress(10, `[1/7] 下载远端 statev2.sqlite 准备合并（${backend.label}）...`);
-      logInfo(`[1/7] 正在从 ${backend.label} 下载 statev2.sqlite...`, "info");
-      const cloudDbDir = path.join(stage, "cloud-db");
-      const cloudDbPath = await downloadDatabaseSmart(backend, cloudDbDir);
-      if (!fs.existsSync(cloudDbPath) || fs.statSync(cloudDbPath).size === 0) {
-        throw new Error("远端 statev2.sqlite 缺失，无法合并。");
-      }
-
-      setProgress(25, "[2/7] 执行项目与聊天记录智能合并（含真分叉检测 & 同名分组去重）...");
-      const mergedDbDir = path.join(stage, "merged-db");
-      fs.mkdirSync(mergedDbDir, { recursive: true });
-      const mergedDbPath = path.join(mergedDbDir, "statev2.sqlite");
-      const rep = runMergeHelper(["merge-state", path.join(T3_USERDATA, "statev2.sqlite"), cloudDbPath, mergedDbPath]);
-
-      logInfo(`  [合并结果] 项目: +${rep.projectsAdded.length} 新增, ~${rep.projectsUpdated.length} 更新, ${rep.projectsKeptLocal} 保留本机`, "ok");
-      logInfo(`  [合并结果] 聊天: +${rep.threadsAdded.length} 新增, ~${rep.threadsUpdated.length} 更新, ${rep.threadsKeptLocal} 保留本机`, "ok");
-      for (const t of rep.threadsAdded) logInfo(`    + 新增聊天: ${t.title}`, "ok");
-      for (const t of rep.threadsUpdated) logInfo(`    ~ 更新聊天: ${t.title}`, "ok");
-      if (rep.groupsDeduplicated && rep.groupsDeduplicated.length > 0) {
-        logInfo(`  [分组去重] 自动统一了 ${rep.groupsDeduplicated.length} 条对话的同名 Thread Group 分组，避免重复分组。`, "ok");
-      }
-      if (rep.branchesPreserved && rep.branchesPreserved.length > 0) {
-        logInfo(`  [分叉双留] 检测到 ${rep.branchesPreserved.length} 个对话发生双向分叉，已全部保留（零丢失）：`, "warn");
-        for (const b of rep.branchesPreserved) logInfo(`    * 保留 ${b.preservedSide} 分支为: ${b.branchTitle}`, "warn");
-      }
-
-      setProgress(40, `[3/7] 备份旧库、应用合并结果并上传到 ${backend.label}...`);
-      const bak = backupLocalState(cfg.maxLocalBackups);
-      if (bak) logInfo(`  已自动备份本机旧库到 ${bak}`, "ok");
-      copySqliteTriplet(mergedDbDir, T3_USERDATA, "statev2.sqlite");
-      runAutoPathRemap(cfg, remoteMeta);
-
-      await uploadDatabaseSmart(T3_USERDATA, backend, cfg, stage);
-
-      setProgress(54, "[4/7] 双向并集同步附件与截图...");
-      if (cfg.syncAttachments) {
-        for (const f of ["attachments", "browser-artifacts"]) {
-          const d = path.join(T3_USERDATA, f);
-          await syncDirSmart({
-            mode: "merge",
-            localDir: d,
-            legacyRemotePath: f,
-            bundleRemotePath: `${f}-bundles`,
-            backend,
-            cfg,
-            strategy: "sharded",
-            label: f,
-            stage,
-          });
-        }
-      }
-
-      setProgress(66, "[5/7] 合并设置与已勾选的 Agent 会话数据...");
-      if (cfg.syncSettings) {
-        const files = settingsFilesList(cfg);
-        const cfgStage = path.join(stage, "settings");
-        fs.mkdirSync(cfgStage, { recursive: true });
-        if (await backend.pathExists("settings")) {
+      if (want("settings")) {
+        setProgress(55, "[4/6] 恢复设置文件...");
+        if ((cfg.syncSettings || targetPartition === "settings") && (await backend.pathExists("settings"))) {
+          const files = settingsFilesList(cfg);
+          const cfgStage = path.join(stage, "settings");
+          fs.mkdirSync(cfgStage, { recursive: true });
           await backend.copyDirFromRemote("settings", cfgStage);
-        }
-        for (const f of files) {
-          const l = path.join(T3_USERDATA, f);
-          const r = path.join(cfgStage, f);
-          if (fs.existsSync(r) && (!fs.existsSync(l) || fs.statSync(r).mtimeMs > fs.statSync(l).mtimeMs)) {
-            fs.copyFileSync(r, l);
-          } else if (fs.existsSync(l)) {
-            fs.copyFileSync(l, r);
+          for (const f of files) {
+            const s = path.join(cfgStage, f);
+            if (fs.existsSync(s)) fs.copyFileSync(s, path.join(T3_USERDATA, f));
           }
+          syncedPartitions.push("settings");
         }
-        await backend.syncDirToRemote(cfgStage, "settings");
       }
 
-      await syncAllAgents("merge", backend, cfg, stage);
+      if (want("agents")) {
+        setProgress(70, "[5/6] 拉取已勾选的 Agent 会话数据...");
+        await syncAllAgents("pull", backend, cfg, stage, { sinceMs });
+        syncedPartitions.push("agents");
+      }
 
-      setProgress(85, "[6/7] 双向并集同步 Scratch 工作文件...");
-      if (cfg.syncScratch) {
-        fs.mkdirSync(T3_SCRATCH, { recursive: true });
-        if (cfg.syncScratchBundle) {
-          logInfo("[6/7] 归档极速双向合并 Scratch（文件级较新 mtime 并集）...", "info");
-          const mRes = await syncScratchBundles({
-            mode: "merge",
-            scratchDir: T3_SCRATCH,
-            backend,
-            scratchConfig: { scratchMaxFileSize: cfg.scratchMaxFileSize, scratchExtraExcludes: cfg.scratchExtraExcludes },
-            stageDir: stage,
-            log: logInfo,
-          });
-          if (mRes.fallbackLegacy) {
-            if (await backend.pathExists("scratch")) {
-              logInfo("  ℹ️ 首次升级归档模式：先合并旧版远端 scratch，再生成归档快照...", "info");
-              await backend.copyDirFromRemote("scratch", T3_SCRATCH, { updateOnly: true, filter: scratchFilterSpec(cfg) });
-            }
-            await syncScratchBundles({
-              mode: "push",
+      if (want("scratch")) {
+        setProgress(88, "[6/6] 同步 Scratch 工作文件...");
+        if (cfg.syncScratch || targetPartition === "scratch") {
+          if (cfg.syncScratchBundle) {
+            logInfo("[6/6] 极速拉取 Scratch 分区归档（按目录指纹增量解压）...", "info");
+            const bRes = await syncScratchBundles({
+              mode: "pull",
               scratchDir: T3_SCRATCH,
               backend,
               scratchConfig: { scratchMaxFileSize: cfg.scratchMaxFileSize, scratchExtraExcludes: cfg.scratchExtraExcludes },
+              maxPackBytes,
+              sinceMs,
+              selectedFolders: selectedScratch,
               stageDir: stage,
               log: logInfo,
             });
+            if (bRes.fallbackLegacy && (await backend.pathExists("scratch"))) {
+              logInfo("  ℹ️ 远端尚未生成归档包，自动兼容拉取旧版 scratch 目录...", "info");
+              fs.mkdirSync(T3_SCRATCH, { recursive: true });
+              await backend.copyDirFromRemote("scratch", T3_SCRATCH, { updateOnly: true, filter: scratchFilterSpec(cfg), verbose: true });
+            }
+          } else if (await backend.pathExists("scratch")) {
+            fs.mkdirSync(T3_SCRATCH, { recursive: true });
+            await backend.copyDirFromRemote("scratch", T3_SCRATCH, { updateOnly: true, filter: scratchFilterSpec(cfg), verbose: true });
           }
-        } else {
-          if (await backend.pathExists("scratch")) {
-            await backend.copyDirFromRemote("scratch", T3_SCRATCH, { updateOnly: true, filter: scratchFilterSpec(cfg) });
-          }
-          await backend.copyDirToRemote(T3_SCRATCH, "scratch", { updateOnly: true, filter: scratchFilterSpec(cfg) });
+          syncedPartitions.push("scratch");
         }
       }
 
-      setProgress(95, "[7/7] 更新同步元数据...");
-      const syncId = await publishSyncMeta(backend, stage, "Merge");
-      return `SMART MERGE 完成！本机与 ${backend.label} 均已更新为合并后的完整版本（SyncId: ${syncId}）。`;
+      if (syncedPartitions.includes("db")) {
+        const newFp = getDbFingerprint(T3_USERDATA);
+        writeJsonUtf8(LOCAL_STATE_FILE, {
+          LastSyncId: (remoteMeta && remoteMeta.SyncId) || `ui-pull-${Date.now()}`,
+          LastDbFingerprint: newFp,
+          LastAction: "Pull",
+          LastActionAt: formatLocalTime(new Date()),
+          RemoteRoot: backend.displayTarget,
+          BackendType: backend.type,
+        });
+      }
+      return `PULL 下载完成！（${backend.label} · 分区: ${syncedPartitions.join(", ")}）`;
+    }
+
+    if (action === "merge") {
+      if (want("db")) {
+        setProgress(10, `[1/7] 下载远端 statev2.sqlite 准备合并（${backend.label}）...`);
+        logInfo(`[1/7] 正在从 ${backend.label} 下载 statev2.sqlite...`, "info");
+        const cloudDbDir = path.join(stage, "cloud-db");
+        const cloudDbPath = await downloadDatabaseSmart(backend, cloudDbDir);
+        if (!fs.existsSync(cloudDbPath) || fs.statSync(cloudDbPath).size === 0) {
+          throw new Error("远端 statev2.sqlite 缺失，无法合并。");
+        }
+
+        setProgress(25, "[2/7] 执行项目与聊天记录智能合并（含真分叉检测 & 同名分组去重）...");
+        const mergedDbDir = path.join(stage, "merged-db");
+        fs.mkdirSync(mergedDbDir, { recursive: true });
+        const mergedDbPath = path.join(mergedDbDir, "statev2.sqlite");
+        const rep = runMergeHelper(["merge-state", path.join(T3_USERDATA, "statev2.sqlite"), cloudDbPath, mergedDbPath]);
+
+        logInfo(`  [合并结果] 项目: +${rep.projectsAdded.length} 新增, ~${rep.projectsUpdated.length} 更新, ${rep.projectsKeptLocal} 保留本机`, "ok");
+        logInfo(`  [合并结果] 聊天: +${rep.threadsAdded.length} 新增, ~${rep.threadsUpdated.length} 更新, ${rep.threadsKeptLocal} 保留本机`, "ok");
+        for (const t of rep.threadsAdded) logInfo(`    + 新增聊天: ${t.title}`, "ok");
+        for (const t of rep.threadsUpdated) logInfo(`    ~ 更新聊天: ${t.title}`, "ok");
+        if (rep.groupsDeduplicated && rep.groupsDeduplicated.length > 0) {
+          logInfo(`  [分组去重] 自动统一了 ${rep.groupsDeduplicated.length} 条对话的同名 Thread Group 分组，避免重复分组。`, "ok");
+        }
+        if (rep.branchesPreserved && rep.branchesPreserved.length > 0) {
+          logInfo(`  [分叉双留] 检测到 ${rep.branchesPreserved.length} 个对话发生双向分叉，已全部保留（零丢失）：`, "warn");
+          for (const b of rep.branchesPreserved) logInfo(`    * 保留 ${b.preservedSide} 分支为: ${b.branchTitle}`, "warn");
+        }
+
+        setProgress(40, `[3/7] 备份旧库、应用合并结果并分块上传到 ${backend.label}...`);
+        const bak = backupLocalState(cfg.maxLocalBackups);
+        if (bak) logInfo(`  已自动备份本机旧库到 ${bak}`, "ok");
+        copySqliteTriplet(mergedDbDir, T3_USERDATA, "statev2.sqlite");
+        runAutoPathRemap(cfg, remoteMeta);
+
+        await uploadDatabaseSmart(T3_USERDATA, backend, cfg, stage);
+        syncedPartitions.push("db");
+      }
+
+      if (want("attachments")) {
+        setProgress(54, "[4/7] 双向并集同步附件与截图...");
+        if (cfg.syncAttachments || targetPartition === "attachments") {
+          for (const f of ["attachments", "browser-artifacts"]) {
+            const d = path.join(T3_USERDATA, f);
+            await syncDirSmart({
+              mode: "merge",
+              localDir: d,
+              legacyRemotePath: f,
+              bundleRemotePath: `${f}-bundles`,
+              backend,
+              cfg,
+              strategy: "sharded",
+              sinceMs,
+              label: f,
+              stage,
+            });
+          }
+          syncedPartitions.push("attachments");
+        }
+      }
+
+      if (want("settings")) {
+        setProgress(62, "[5/7] 合并设置文件...");
+        if (cfg.syncSettings || targetPartition === "settings") {
+          const files = settingsFilesList(cfg);
+          const cfgStage = path.join(stage, "settings");
+          fs.mkdirSync(cfgStage, { recursive: true });
+          if (await backend.pathExists("settings")) {
+            await backend.copyDirFromRemote("settings", cfgStage);
+          }
+          for (const f of files) {
+            const l = path.join(T3_USERDATA, f);
+            const r = path.join(cfgStage, f);
+            if (fs.existsSync(r) && (!fs.existsSync(l) || fs.statSync(r).mtimeMs > fs.statSync(l).mtimeMs)) {
+              fs.copyFileSync(r, l);
+            } else if (fs.existsSync(l)) {
+              fs.copyFileSync(l, r);
+            }
+          }
+          await backend.syncDirToRemote(cfgStage, "settings");
+          syncedPartitions.push("settings");
+        }
+      }
+
+      if (want("agents")) {
+        setProgress(70, "[5/7] 合并已勾选的 Agent 会话数据...");
+        await syncAllAgents("merge", backend, cfg, stage, { sinceMs });
+        syncedPartitions.push("agents");
+      }
+
+      if (want("scratch")) {
+        setProgress(85, "[6/7] 双向并集同步 Scratch 工作文件...");
+        if (cfg.syncScratch || targetPartition === "scratch") {
+          fs.mkdirSync(T3_SCRATCH, { recursive: true });
+          if (cfg.syncScratchBundle) {
+            logInfo("[6/7] 归档极速双向合并 Scratch（文件级较新 mtime 并集）...", "info");
+            const mRes = await syncScratchBundles({
+              mode: "merge",
+              scratchDir: T3_SCRATCH,
+              backend,
+              scratchConfig: { scratchMaxFileSize: cfg.scratchMaxFileSize, scratchExtraExcludes: cfg.scratchExtraExcludes },
+              maxPackBytes,
+              sinceMs,
+              selectedFolders: selectedScratch,
+              stageDir: stage,
+              log: logInfo,
+            });
+            if (mRes.fallbackLegacy) {
+              if (await backend.pathExists("scratch")) {
+                logInfo("  ℹ️ 首次升级归档模式：先合并旧版远端 scratch，再生成归档快照...", "info");
+                await backend.copyDirFromRemote("scratch", T3_SCRATCH, { updateOnly: true, filter: scratchFilterSpec(cfg), verbose: true });
+              }
+              await syncScratchBundles({
+                mode: "push",
+                scratchDir: T3_SCRATCH,
+                backend,
+                scratchConfig: { scratchMaxFileSize: cfg.scratchMaxFileSize, scratchExtraExcludes: cfg.scratchExtraExcludes },
+                maxPackBytes,
+                sinceMs,
+                selectedFolders: selectedScratch,
+                stageDir: stage,
+                log: logInfo,
+              });
+            }
+          } else {
+            if (await backend.pathExists("scratch")) {
+              await backend.copyDirFromRemote("scratch", T3_SCRATCH, { updateOnly: true, filter: scratchFilterSpec(cfg), verbose: true });
+            }
+            await backend.copyDirToRemote(T3_SCRATCH, "scratch", { updateOnly: true, filter: scratchFilterSpec(cfg), verbose: true });
+          }
+          syncedPartitions.push("scratch");
+        }
+      }
+
+      setProgress(95, "[7/7] 更新分区同步元数据...");
+      const syncId = await publishSyncMeta(backend, stage, "Merge", {
+        remoteMeta,
+        syncedPartitions,
+        dbUpdated: syncedPartitions.includes("db"),
+      });
+      return `SMART MERGE 完成！（${backend.label} · 分区: ${syncedPartitions.join(", ")} · ${syncId}）`;
     }
 
     throw new Error(`未知操作: ${action}`);
@@ -2689,6 +3075,17 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "GET" && reqUrl.pathname === "/api/partitions") {
+      const cfg = loadConfig();
+      const daysParam = reqUrl.searchParams.get("days");
+      if (daysParam !== null && Number.isFinite(Number(daysParam))) {
+        cfg.syncTimeWindowDays = Math.max(0, Math.floor(Number(daysParam)));
+      }
+      // Best-effort cached/local remote meta is passed from status on UI side, or fetched quickly if local-folder
+      sendJson(res, 200, buildPartitionsInfo(cfg, null));
+      return;
+    }
+
     if (req.method === "GET" && reqUrl.pathname === "/api/swarms") {
       sendJson(res, 200, { swarms: listLocalSwarms() });
       return;
@@ -2804,10 +3201,12 @@ const server = http.createServer(async (req, res) => {
       }
       const body = await readBodyJson(req);
       const action = String(body.action || "");
+      const partition = String(body.partition || "all");
+      const forceAll = !!body.forceAll;
       activeJob = action;
-      sendJson(res, 202, { ok: true, action });
+      sendJson(res, 202, { ok: true, action, partition, forceAll });
 
-      executeJob(action)
+      executeJob(action, { partition, forceAll })
         .then((message) => {
           activeJob = null;
           broadcast({ type: "done", ok: true, message });

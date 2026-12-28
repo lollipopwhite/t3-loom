@@ -1,19 +1,19 @@
 {
   "name": "T3 Loom",
   "slug": "t3-loom",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "releaseDate": "2026-12-28",
   "updateUrl": "https://t3-loom.pages.dev/manifest.json",
   "websiteUrl": "https://t3-loom.pages.dev",
   "repoUrl": "https://github.com/lollipopwhite/t3-loom",
   "changelog": [
-    "全量极速压缩打包（10~50× 提速）：statev2.sqlite 自动 Gzip 压缩（缩小 ~3.3×），附件、截图与全部 Agent 会话目录自动按分片/会话打成增量 .tar.gz 归档（>=4MB 大文件独立隔离不重复上传），仍支持文件级 MERGE 与旧快照自动兼容",
-    "Antigravity 极速模式新增过滤 brain/*/scratch/** 与 brain/*/.tempmediaStorage/**，跳过数千个临时缓存与 Chrome 碎片文件，完整保留对话产物、上传图片与 .system_generated/swarm/ 看板",
-    "全阶段开启实时传输进度日志（每 5 秒输出实时速度、已传体积与 ETA），同步状态一目了然"
+    "分区打包与自动分块（每块严格 ≤ 上限，默认 30 MB）：超过上限的数据库或单个大对话文件自动切分为内容寻址 .part 分块，支持每块 SHA-256 校验、并发上传下载与断网续传",
+    "新增「时间范围（全部 / 7天 / 30天 / 90天）」与可展开的「分区明细 & Scratch 文件夹勾选」面板：只增量同步所选范围，绝不删除本机或远端已有的旧文件；核心库 statev2.sqlite 始终全量同步",
+    "每个分区（数据库 / 附件 / 设置 / Agents / Scratch）均支持独立一键 Push / Pull / Merge，且新增「🌐 同步全部」按钮可一键忽略筛选执行全量同步；sync-meta.json 独立记录每个分区的同步时间，单分区同步绝不误标 DB 为已同步"
   ],
   "changelogEn": [
-    "Full-Scope Fast Bundling (10–50× faster): Gzip-compresses statev2.sqlite (~3.3× smaller) and packs attachments & all coding agent folders into incremental .tar.gz shards (isolating >=4 MB files so untouched chats never re-upload), with file-level MERGE and automatic legacy fallback",
-    "Antigravity Turbo Mode now also excludes brain/*/scratch/** and brain/*/.tempmediaStorage/**, skipping thousands of temp browser/media cache files while preserving artifacts, uploads, and .system_generated/swarm/ boards",
-    "Live transfer stats (--stats 5s) across all sync phases so speed, transferred size, and ETA stream cleanly in real time"
+    "Partitioned & Auto-Chunked Packaging (strictly <= 15/30/50/100 MB per object): oversized DBs and large chat files automatically split into content-addressed .part chunks with per-part SHA-256 verification, parallel transfers, and resumable retries",
+    "Time-Window Selector (All / 7d / 30d / 90d) + Collapsible Partition Drawer & Scratch Folder Checklist: incrementally syncs only your chosen scope with zero deletion of older local or remote files (core DB always syncs in full)",
+    "Per-Partition Quick Sync (Merge / Push / Pull) for each module + dedicated 'Sync All' full-archive buttons; sync-meta.json tracks independent per-partition timestamps without falsely marking DB as synced"
   ]
 }

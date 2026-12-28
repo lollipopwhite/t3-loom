@@ -330,6 +330,43 @@
   .backend-panel.active { display: flex; }
   .inline-row { display: flex; gap: 8px; align-items: center; }
   .inline-row input { flex: 1; }
+
+  /* Partition Bar & Drawer */
+  .partition-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding-top: 8px; border-top: 1px dashed var(--border);
+  }
+  .partition-bar-left, .partition-bar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .partition-bar select { width: auto; padding: 5px 10px; font-size: 12px; }
+  .partition-drawer {
+    display: none; flex-direction: column; gap: 10px;
+    padding: 12px 14px; border-radius: var(--radius-sm);
+    background: var(--surface-2); border: 1px solid var(--border);
+  }
+  .partition-drawer.open { display: flex; }
+  .part-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 9px 11px; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--border);
+  }
+  .part-info { display: flex; flex-direction: column; gap: 2px; min-width: 220px; flex: 1; }
+  .part-name { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .part-meta { font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+  .part-btns { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .part-btns button { padding: 4px 9px; font-size: 11.5px; }
+  .scratch-pick-box {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 10px 12px; border-radius: 10px;
+    background: var(--surface); border: 1px dashed var(--border-strong);
+  }
+  .scratch-pick-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; max-height: 220px; overflow-y: auto; }
+  .scratch-pick-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 9px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border);
+    font-size: 12px; cursor: pointer;
+  }
+  .scratch-pick-item input { width: auto; accent-color: var(--accent); cursor: pointer; }
+  .scratch-pick-item.dim { opacity: 0.62; }
   .header-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
   /* Language Switcher Pill */
@@ -1078,6 +1115,48 @@
         <div class="chip-row" id="activeChips" data-tip-title="当前已开启的同步范围" data-tip="展示本次 Push / Pull / Merge 会包含的所有内容模块，可点击右侧按钮进入设定页自由调整。"></div>
         <button class="small" onclick="switchTab('settings')">调整同步设定 →</button>
       </div>
+
+      <!-- Partition Scope & Sync-All Toolbar -->
+      <div class="partition-bar">
+        <div class="partition-bar-left">
+          <span style="font-size:12px;color:var(--muted);font-weight:600;" data-tip-title="同步时间范围（零删除旧文件）" data-tip="仅按所选时间范围增量同步附件、Agent 会话和 Scratch 文件夹，绝不删除本机或远端已有的旧文件；核心库 statev2.sqlite 始终全量同步。">⏱️ 时间范围</span>
+          <select id="quickTimeWindow" onchange="onQuickTimeWindowChange(this.value)">
+            <option value="0">全部时间</option>
+            <option value="7">最近 7 天</option>
+            <option value="30">最近 30 天</option>
+            <option value="90">最近 90 天</option>
+          </select>
+          <span class="tag" id="packCapBadge">≤30 MB/块</span>
+          <button class="small" id="btnTogglePartitions" onclick="togglePartitionDrawer()" data-tip-title="分区明细与单独同步" data-tip="展开查看每个分区（数据库 / 附件 / 设置 / Agent / Scratch）的文件数与体积，支持勾选 Scratch 文件夹或一键单独同步某个分区。">📦 分区明细 &amp; 单独同步 ▾</button>
+        </div>
+        <div class="partition-bar-right" data-tip-title="全量同步全部（忽略时间与目录筛选）" data-tip="无论当前是否设置了「最近 N 天」或取消勾选了部分 Scratch 目录，点这里都会临时忽略筛选条件，执行一次完整全量打包同步。">
+          <button class="small" id="btnForceMergeAll" onclick="requestSync('merge', { partition: 'all', forceAll: true })">🌐 同步全部 (MERGE)</button>
+          <button class="small" id="btnForcePushAll" onclick="requestSync('push', { partition: 'all', forceAll: true })">🌐 全量 PUSH</button>
+          <button class="small" id="btnForcePullAll" onclick="requestSync('pull', { partition: 'all', forceAll: true })">🌐 全量 PULL</button>
+        </div>
+      </div>
+
+      <!-- Collapsible Partition & Scratch Folder Selector Drawer -->
+      <div class="partition-drawer" id="partitionDrawer">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="font-size:12.5px;font-weight:700;">📦 分区体积明细与单分区快捷同步（每块严格 ≤ 上限并校验 SHA-256）</div>
+          <button class="small" onclick="loadPartitions()">↻ 刷新体积统计</button>
+        </div>
+        <div id="partitionList" style="display:flex;flex-direction:column;gap:7px;">
+          <div class="empty-hint">点击展开自动扫描本机各分区大小...</div>
+        </div>
+        <div class="scratch-pick-box" id="scratchPickBox" style="display:none">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:12.5px;font-weight:700;">📁 Scratch 文件夹勾选（未勾选目录绝不删除，保持原样）</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="small" onclick="selectScratchFoldersMode('all')">全选</button>
+              <button class="small" onclick="selectScratchFoldersMode('window')">仅选时间范围内</button>
+              <button class="small primary" onclick="saveScratchFolderSelection()">💾 应用勾选</button>
+            </div>
+          </div>
+          <div class="scratch-pick-list" id="scratchPickList"></div>
+        </div>
+      </div>
     </div>
 
     <!-- Progress & Logs -->
@@ -1281,6 +1360,24 @@
         </div>
       </div>
       <div class="form-grid" style="margin-top:4px;">
+        <div class="field" data-tip-title="单包体积上限（自动分块阈值）" data-tip="任意单个打包文件（包括压缩后的 statev2.sqlite.gz 或超大 .pb 对话文件）超过此上限时，自动切分为带 SHA-256 校验的固定分块并支持断点续传，拉取时自动校验重组。">
+          <label>单包体积上限（自动分块阈值） <span class="qmark">?</span></label>
+          <select id="cfgMaxPackSizeMB">
+            <option value="15">15 MB（弱网最稳）</option>
+            <option value="30">30 MB（推荐默认）</option>
+            <option value="50">50 MB</option>
+            <option value="100">100 MB（高速宽带）</option>
+          </select>
+        </div>
+        <div class="field" data-tip-title="默认同步时间范围（零删除旧文件）" data-tip="只对最近 N 天内有改动的附件、Agent 会话与 Scratch 目录进行增量打包同步，绝不删除本机或远端已有的旧文件；核心库 statev2.sqlite 始终全量同步。">
+          <label>默认同步时间范围 <span class="qmark">?</span></label>
+          <select id="cfgSyncTimeWindowDays">
+            <option value="0">全部时间</option>
+            <option value="7">最近 7 天</option>
+            <option value="30">最近 30 天</option>
+            <option value="90">最近 90 天</option>
+          </select>
+        </div>
         <div class="field" data-tip-title="Scratch 单文件大小上限" data-tip="单个文件体积超过此值时自动跳过不上传（例如 80MB 的安装包 .exe 或大型视频）。\n普通代码、脚本、PDF、PPT 通常都在几 KB~几 MB 内，设为 25MB 兼顾完整与极速；若有超大 PDF 需要同步可调高至 50M / 100M。">
           <label>Scratch 单文件大小上限 <span class="qmark">?</span></label>
           <select id="cfgScratchMax">
@@ -1596,6 +1693,11 @@ const TOOLTIP_EN_BY_TITLE = {
   "启动时自动检查在线更新": ["Auto-Check Updates on Startup", "Quietly checks manifest.json in the background on startup.\nWhen updating, SHA-256 and a strict program-file allowlist are verified, preserving all settings and secrets."],
   "全量极速压缩打包（数据库 .gz + 附件/Agent 分片归档）": ["Full-Scope Fast Bundling", "Recommended ON for maximum speed across all backends:\n• Compresses statev2.sqlite with gzip (~3.3× smaller, e.g. 156 MB → 47 MB)\n• Packs attachments & all agent folders into incremental .tar.gz shards (isolating >=4MB chat files so editing 1 chat never re-uploads others)\n• Keeps file-level newer-mtime MERGE & auto-compatible with legacy remote folders."],
   "Antigravity 极速模式说明（自动保留 Swarm 看板）": ["Antigravity Turbo Mode (Keeps Swarm Boards)", "Skips 98% temporary bloat:\n• brain/.system_generated/steps & logs (while keeping .system_generated/swarm/)\n• brain/*/scratch (temporary scripts & Chrome profile caches)\n• brain/*/.tempmediaStorage (temp media caches)\nZero impact on resuming chats, viewing images, or Swarm Monitor."],
+  "同步时间范围（零删除旧文件）": ["Sync Time Window (Zero Deletion)", "Incrementally syncs only attachments, agent sessions, and Scratch folders modified within the selected window.\nOlder local and remote files are NEVER deleted; core DB always syncs in full."],
+  "分区明细与单独同步": ["Partition Details & Single-Partition Sync", "Inspect file counts & sizes for DB, Attachments, Settings, Agents, and Scratch; select specific Scratch folders or sync any individual partition with 1 click."],
+  "全量同步全部（忽略时间与目录筛选）": ["Sync All (Ignore Time & Folder Filters)", "Temporarily ignores your time-window and Scratch folder checklist to run a complete full-archive sync of all enabled modules."],
+  "单包体积上限（自动分块阈值）": ["Max Pack Size (Auto-Chunk Cap)", "Any archive or compressed DB exceeding this size is automatically split into content-addressed .part chunks (each strictly <= cap) with per-chunk SHA-256 verification and resumable upload."],
+  "默认同步时间范围（零删除旧文件）": ["Default Sync Time Window (Zero Deletion)", "Limits routine syncs to files modified within N days without deleting older local or remote files. Core DB always syncs in full."],
   "Swarm 实时监看看板": ["Swarm Live Monitor", "Read-only monitor for local Antigravity Swarm plans, members, board feed, and mention graph — safe to use while T3 Code is running."],
 };
 
@@ -1675,6 +1777,27 @@ const I18N_EXACT_EN = new Map([
   ["⬇️ PULL 下载到本机", "⬇️ PULL to This PC"],
   ["拉取远端快照（自动备份旧库 + 自动适配路径）", "Pull remote snapshot (auto-backup + auto path remap)"],
   ["调整同步设定 →", "Sync Settings →"],
+  ["⏱️ 时间范围", "⏱️ Time Window"],
+  ["全部时间", "All Time"],
+  ["最近 7 天", "Last 7 Days"],
+  ["最近 30 天", "Last 30 Days"],
+  ["最近 90 天", "Last 90 Days"],
+  ["📦 分区明细 & 单独同步 ▾", "📦 Partitions & Single Sync ▾"],
+  ["📦 分区明细 & 单独同步 ▴", "📦 Partitions & Single Sync ▴"],
+  ["🌐 同步全部 (MERGE)", "🌐 Sync All (MERGE)"],
+  ["🌐 全量 PUSH", "🌐 Full PUSH"],
+  ["🌐 全量 PULL", "🌐 Full PULL"],
+  ["📦 分区体积明细与单分区快捷同步（每块严格 ≤ 上限并校验 SHA-256）", "📦 Partition Sizes & Per-Partition Quick Sync (Chunks ≤ Cap + SHA-256)"],
+  ["↻ 刷新体积统计", "↻ Rescan Sizes"],
+  ["📁 Scratch 文件夹勾选（未勾选目录绝不删除，保持原样）", "📁 Select Scratch Folders (Unchecked folders are never deleted)"],
+  ["全选", "Select All"],
+  ["仅选时间范围内", "In Time Window"],
+  ["💾 应用勾选", "💾 Apply Selection"],
+  ["单包体积上限（自动分块阈值）", "Max Pack Size (Auto-Chunk Cap)"],
+  ["15 MB（弱网最稳）", "15 MB (Best for Unstable Wi-Fi)"],
+  ["30 MB（推荐默认）", "30 MB (Recommended)"],
+  ["100 MB（高速宽带）", "100 MB (Fast Network)"],
+  ["默认同步时间范围", "Default Sync Time Window"],
   ["🫧 实时进度与日志", "🫧 Live Progress & Logs"],
   ["清空日志", "Clear Logs"],
   ["就绪", "Ready"],
@@ -1895,6 +2018,7 @@ function applyLang(lang, persist = false) {
     populateSettingsUI(currentStatus);
     renderStatus(currentStatus);
   }
+  if (partitionDrawerOpen && cachedPartitions) renderPartitionDrawer();
   loadBackups();
   if (typeof renderSwarmOverview === "function" && currentSwarmDetail) {
     renderSwarmOverview();
@@ -2139,6 +2263,12 @@ function populateSettingsUI(st) {
 
   document.getElementById("cfgExcludeBrainTemp").checked = !!p.excludeBrainTemp;
   document.getElementById("cfgFastBundleAll").checked = p.fastBundleAll !== false;
+  document.getElementById("cfgMaxPackSizeMB").value = String(p.maxPackSizeMB || 30);
+  document.getElementById("cfgSyncTimeWindowDays").value = String(p.syncTimeWindowDays || 0);
+  const qtw = document.getElementById("quickTimeWindow");
+  if (qtw) qtw.value = String(p.syncTimeWindowDays || 0);
+  const capBadge = document.getElementById("packCapBadge");
+  if (capBadge) capBadge.textContent = L(`≤${p.maxPackSizeMB || 30} MB/块`, `≤${p.maxPackSizeMB || 30} MB/part`);
   document.getElementById("cfgSyncAttachments").checked = !!p.syncAttachments;
   document.getElementById("cfgSyncSettings").checked = !!p.syncSettings;
   document.getElementById("cfgSyncClientUi").checked = !!p.syncClientUiSettings;
@@ -2179,6 +2309,8 @@ async function saveAllSettings() {
     agents,
     excludeBrainTemp: document.getElementById("cfgExcludeBrainTemp").checked,
     fastBundleAll: document.getElementById("cfgFastBundleAll").checked,
+    maxPackSizeMB: Number(document.getElementById("cfgMaxPackSizeMB").value) || 30,
+    syncTimeWindowDays: Number(document.getElementById("cfgSyncTimeWindowDays").value) || 0,
     syncAttachments: document.getElementById("cfgSyncAttachments").checked,
     syncSettings: document.getElementById("cfgSyncSettings").checked,
     syncClientUiSettings: document.getElementById("cfgSyncClientUi").checked,
@@ -2412,7 +2544,14 @@ function renderStatus(st) {
   document.getElementById("btnPush").disabled = !canRun || !st.local.exists;
   document.getElementById("btnPull").disabled = !canRun || !st.remote;
   document.getElementById("btnMerge").disabled = !canRun || !st.local.exists || !st.remote;
+  const bfm = document.getElementById("btnForceMergeAll");
+  const bfp = document.getElementById("btnForcePushAll");
+  const bfl = document.getElementById("btnForcePullAll");
+  if (bfm) bfm.disabled = !canRun || !st.local.exists || !st.remote;
+  if (bfp) bfp.disabled = !canRun || !st.local.exists;
+  if (bfl) bfl.disabled = !canRun || !st.remote;
   document.getElementById("btnRefresh").disabled = isBusy;
+  if (partitionDrawerOpen && cachedPartitions) renderPartitionDrawer();
 
   const btnReconnect = document.getElementById("btnReconnect");
   if (btnReconnect) {
@@ -2625,13 +2764,168 @@ async function loadBackups() {
   } catch {}
 }
 
-function requestSync(action) {
+let partitionDrawerOpen = false;
+let cachedPartitions = null;
+let scratchDraftSelected = null;
+
+function togglePartitionDrawer() {
+  partitionDrawerOpen = !partitionDrawerOpen;
+  const drawer = document.getElementById("partitionDrawer");
+  const btn = document.getElementById("btnTogglePartitions");
+  if (drawer) drawer.classList.toggle("open", partitionDrawerOpen);
+  if (btn) {
+    btn.textContent = partitionDrawerOpen
+      ? L("📦 分区明细 & 单独同步 ▴", "📦 Partitions & Single Sync ▴")
+      : L("📦 分区明细 & 单独同步 ▾", "📦 Partitions & Single Sync ▾");
+  }
+  if (partitionDrawerOpen) loadPartitions();
+  if (window.__syncDotGrid) window.__syncDotGrid();
+}
+
+async function onQuickTimeWindowChange(val) {
+  const days = Math.max(0, Number(val) || 0);
+  const cfgSel = document.getElementById("cfgSyncTimeWindowDays");
+  if (cfgSel) cfgSel.value = String(days);
+  try {
+    await fetch("/api/prefs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ syncTimeWindowDays: days }),
+    });
+    showToast(days > 0 ? L(`⏱️ 已设为同步最近 ${days} 天（不删旧文件）`, `⏱️ Sync window set to last ${days} days (zero deletion)`) : L("⏱️ 已设为同步全部时间", "⏱️ Sync window set to All Time"));
+    await loadStatus();
+    if (partitionDrawerOpen) await loadPartitions();
+  } catch {}
+}
+
+async function loadPartitions() {
+  const listEl = document.getElementById("partitionList");
+  if (listEl) listEl.innerHTML = `<div class="empty-hint">${esc(L("正在扫描各分区文件数与体积...", "Scanning local partitions..."))}</div>`;
+  try {
+    const res = await fetch("/api/partitions", { cache: "no-store" });
+    cachedPartitions = await res.json();
+    scratchDraftSelected = new Set(
+      (cachedPartitions.scratchFolders || []).filter((f) => f.selected).map((f) => f.key)
+    );
+    renderPartitionDrawer();
+  } catch (e) {
+    if (listEl) listEl.innerHTML = `<div class="empty-hint">${esc(L("扫描失败：", "Scan failed: ") + e.message)}</div>`;
+  }
+}
+
+function renderPartitionDrawer() {
+  const listEl = document.getElementById("partitionList");
+  if (!listEl || !cachedPartitions) return;
+  const st = currentStatus || {};
+  const remoteParts = (st.remote && st.remote.Partitions) || {};
+  const t3Running = (st.t3Processes || []).length > 0;
+  const backendReady = !isBusy && (!st.requiresRclone || st.rcloneOk) && st.backendOk;
+
+  const partMetaMap = {
+    db: { icon: "🗄️", zh: "核心数据库 (statev2.sqlite)", en: "Core Database (statev2.sqlite)", needsClosedT3: true },
+    attachments: { icon: "🖼️", zh: "附件与浏览器截图", en: "Attachments & Screenshots", needsClosedT3: false },
+    settings: { icon: "🔧", zh: "MCP 与快捷键设定", en: "MCP & Keybindings", needsClosedT3: false },
+    agents: { icon: "🤖", zh: "Coding Agents 上下文", en: "Coding Agent Contexts", needsClosedT3: true },
+    scratch: { icon: "📦", zh: "Scratch 工作目录", en: "Scratch Workspace", needsClosedT3: false },
+  };
+
+  listEl.innerHTML = (cachedPartitions.partitions || []).map((p) => {
+    const info = partMetaMap[p.id] || { icon: "📁", zh: p.id, en: p.id, needsClosedT3: false };
+    const canPart = backendReady && (!info.needsClosedT3 || !t3Running);
+    const remoteAt = (remoteParts[p.id] && remoteParts[p.id].syncedAtLocal) || p.remoteSyncedAt || "";
+    const scopedDiff = p.scopedFiles !== p.totalFiles || p.scopedMB !== p.totalMB;
+    const sizeText = scopedDiff
+      ? L(`范围内 ${p.scopedFiles} 文件 / ${p.scopedMB} MB（总计 ${p.totalFiles} / ${p.totalMB} MB）`, `In scope: ${p.scopedFiles} files / ${p.scopedMB} MB (total ${p.totalFiles} / ${p.totalMB} MB)`)
+      : L(`${p.totalFiles} 文件 / ${p.totalMB} MB`, `${p.totalFiles} files / ${p.totalMB} MB`);
+    const remoteText = remoteAt ? L(` · 远端同步: ${remoteAt}`, ` · Remote: ${remoteAt}`) : "";
+    const statusTag = p.alwaysFull
+      ? `<span class="tag ok">${esc(L("始终全量", "Always Full"))}</span>`
+      : (p.enabled ? `<span class="tag ok">${esc(L("已启用", "On"))}</span>` : `<span class="tag">${esc(L("总同步已关", "Off in All"))}</span>`);
+
+    return `
+      <div class="part-row">
+        <div class="part-info">
+          <div class="part-name"><span>${info.icon} ${esc(L(info.zh, info.en))}</span>${statusTag}</div>
+          <div class="part-meta">${esc(sizeText + remoteText)}</div>
+        </div>
+        <div class="part-btns">
+          <button class="small" ${canPart ? "" : "disabled"} onclick="requestSync('merge', { partition: '${p.id}' })">🔀 Merge</button>
+          <button class="small" ${canPart ? "" : "disabled"} onclick="requestSync('push', { partition: '${p.id}' })">⬆️ Push</button>
+          <button class="small" ${canPart ? "" : "disabled"} onclick="requestSync('pull', { partition: '${p.id}' })">⬇️ Pull</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  const pickBox = document.getElementById("scratchPickBox");
+  const pickList = document.getElementById("scratchPickList");
+  const folders = cachedPartitions.scratchFolders || [];
+  if (pickBox && pickList) {
+    if (folders.length === 0) {
+      pickBox.style.display = "none";
+    } else {
+      pickBox.style.display = "flex";
+      pickList.innerHTML = folders.map((f) => {
+        const checked = !scratchDraftSelected || scratchDraftSelected.has(f.key);
+        return `
+          <label class="scratch-pick-item ${f.inWindow ? "" : "dim"}">
+            <span style="display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;">
+              <input type="checkbox" data-scratch-key="${esc(f.key)}" ${checked ? "checked" : ""} onchange="onScratchCheckToggle(this)" />
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(f.name)}">${esc(f.name)}</span>
+            </span>
+            <span style="font-family:var(--mono);font-size:11px;color:var(--muted);white-space:nowrap;">${f.sizeMB} MB · ${f.fileCount}</span>
+          </label>
+        `;
+      }).join("");
+    }
+  }
+  if (window.__syncDotGrid) window.__syncDotGrid();
+}
+
+function onScratchCheckToggle(el) {
+  const key = el.dataset.scratchKey;
+  if (!scratchDraftSelected) scratchDraftSelected = new Set();
+  if (el.checked) scratchDraftSelected.add(key);
+  else scratchDraftSelected.delete(key);
+}
+
+function selectScratchFoldersMode(mode) {
+  if (!cachedPartitions) return;
+  const folders = cachedPartitions.scratchFolders || [];
+  if (mode === "all") {
+    scratchDraftSelected = new Set(folders.map((f) => f.key));
+  } else if (mode === "window") {
+    scratchDraftSelected = new Set(folders.filter((f) => f.inWindow).map((f) => f.key));
+  }
+  renderPartitionDrawer();
+}
+
+async function saveScratchFolderSelection() {
+  if (!cachedPartitions) return;
+  const folders = cachedPartitions.scratchFolders || [];
+  const allSelected = scratchDraftSelected && scratchDraftSelected.size === folders.length;
+  const payloadVal = allSelected ? null : [...(scratchDraftSelected || [])];
+  try {
+    await fetch("/api/prefs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scratchSelectedFolders: payloadVal }),
+    });
+    showToast(allSelected ? L("💾 已设为同步全部 Scratch 目录", "💾 Selected all Scratch folders") : L(`💾 已保存 ${payloadVal.length} 个 Scratch 目录勾选`, `💾 Saved ${payloadVal.length} selected Scratch folders`));
+    await loadPartitions();
+  } catch {}
+}
+
+function requestSync(action, opts = {}) {
   if (!currentStatus || isBusy) return;
   const st = currentStatus;
+  const partition = opts.partition || "all";
+  const forceAll = !!opts.forceAll;
+  const touchesDb = partition === "all" || partition === "db";
   const lVer = st.local.maxMigrationId;
   const rVer = st.remote ? st.remote.DbMaxMigrationId : null;
 
-  if ((action === "pull" || action === "merge") && lVer != null && rVer != null && rVer > lVer) {
+  if (touchesDb && (action === "pull" || action === "merge") && lVer != null && rVer != null && rVer > lVer) {
     openModal(
       L("⚠️ Schema 版本不匹配", "⚠️ Schema Version Mismatch"),
       L(
@@ -2639,11 +2933,11 @@ function requestSync(action) {
         `Remote DB is from a newer T3 Code (v${rVer}), while this PC is v${lVer}.\nUpdating T3 Code first is strongly recommended.\n\nContinue ${action.toUpperCase()} anyway?`
       ),
       true,
-      () => executeSync(action)
+      () => executeSync(action, { partition, forceAll })
     );
     return;
   }
-  if (action === "push" && st.remoteChanged) {
+  if (touchesDb && action === "push" && st.remoteChanged) {
     openModal(
       L("⚠️ 确认覆盖远端？", "⚠️ Overwrite Remote Snapshot?"),
       L(
@@ -2651,11 +2945,11 @@ function requestSync(action) {
         `Remote has newer changes from ${st.remote.MachineName} (${st.remote.PushedAtLocal}).\nPUSH will overwrite remote data.\n\nCancel and choose SMART MERGE to keep both sides.`
       ),
       true,
-      () => executeSync("push")
+      () => executeSync("push", { partition, forceAll })
     );
     return;
   }
-  if (action === "pull" && st.localChanged) {
+  if (touchesDb && action === "pull" && st.localChanged) {
     openModal(
       L("⚠️ 确认覆盖本机？", "⚠️ Overwrite Local Database?"),
       L(
@@ -2663,23 +2957,26 @@ function requestSync(action) {
         `This PC has local changes since the last sync.\nPULL will replace your local DB (an automatic backup will be saved).\n\nCancel and choose SMART MERGE to keep both sides.`
       ),
       true,
-      () => executeSync("pull")
+      () => executeSync("pull", { partition, forceAll })
     );
     return;
   }
-  executeSync(action);
+  executeSync(action, { partition, forceAll });
 }
 
-async function executeSync(action) {
+async function executeSync(action, opts = {}) {
+  const partition = opts.partition || "all";
+  const forceAll = !!opts.forceAll;
   isBusy = true;
   renderStatus(currentStatus);
-  setProgress(5, `正在启动 ${action.toUpperCase()}...`);
-  appendLog(`=== 开始执行 ${action.toUpperCase()} ===`, "info");
+  const tag = forceAll ? `${action.toUpperCase()} (FULL ALL)` : (partition !== "all" ? `${action.toUpperCase()} [${partition}]` : action.toUpperCase());
+  setProgress(5, L(`正在启动 ${tag}...`, `Starting ${tag}...`));
+  appendLog(`=== ${L("开始执行", "Starting")} ${tag} ===`, "info");
   try {
     const res = await fetch("/api/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action })
+      body: JSON.stringify({ action, partition, forceAll })
     });
     const data = await res.json();
     if (!res.ok) {
