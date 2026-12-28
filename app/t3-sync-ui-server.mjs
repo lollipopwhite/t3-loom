@@ -8,10 +8,11 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { syncScratchBundles, parseTarGzBuffer } from "./t3-scratch-bundle.mjs";
+import { syncScratchBundles, syncBundledDir, parseTarGzBuffer } from "./t3-scratch-bundle.mjs";
 import {
   createStorageBackend,
   readS3Secrets,
@@ -192,6 +193,7 @@ function defaultConfig() {
     syncClientUiSettings: false,
     syncScratch: true,
     syncScratchBundle: true,
+    fastBundleAll: true,
     scratchMaxFileSize: "25M",
     scratchExtraExcludes: "",
     excludeBrainTemp: true,
@@ -280,6 +282,7 @@ function loadConfig() {
       if (typeof p.syncClientUiSettings === "boolean") cfg.syncClientUiSettings = p.syncClientUiSettings;
       if (typeof p.syncScratch === "boolean") cfg.syncScratch = p.syncScratch;
       if (typeof p.syncScratchBundle === "boolean") cfg.syncScratchBundle = p.syncScratchBundle;
+      if (typeof p.fastBundleAll === "boolean") cfg.fastBundleAll = p.fastBundleAll;
       if (typeof p.scratchMaxFileSize === "string") cfg.scratchMaxFileSize = p.scratchMaxFileSize.trim();
       if (typeof p.scratchExtraExcludes === "string") cfg.scratchExtraExcludes = p.scratchExtraExcludes;
       if (typeof p.excludeBrainTemp === "boolean") cfg.excludeBrainTemp = p.excludeBrainTemp;
@@ -940,10 +943,155 @@ function brainFilterSpec(cfg) {
         rules: [
           { action: "include", pattern: ".system_generated/swarm/**" },
           { action: "exclude", pattern: ".system_generated/**" },
+          { action: "exclude", pattern: "scratch/**" },
+          { action: "exclude", pattern: ".tempmediaStorage/**" },
           { action: "exclude", pattern: "temp/**" },
         ],
       }
     : { rules: [] };
+}
+
+async function uploadDatabaseSmart(sourceDbDir, backend, cfg, stage) {
+  const dbStage = path.join(stage, `db-up-${crypto.randomBytes(3).toString("hex")}`);
+  copySqliteTriplet(sourceDbDir, dbStage, "statev2.sqlite");
+  const sqliteFile = path.join(dbStage, "statev2.sqlite");
+  runMergeHelper(["checkpoint", sqliteFile]);
+
+  if (cfg.fastBundleAll !== false) {
+    const rawBuf = fs.readFileSync(sqliteFile);
+    const gzBuf = zlib.gzipSync(rawBuf, { level: 3 });
+    const gzDir = path.join(stage, `db-gz-${crypto.randomBytes(3).toString("hex")}`);
+    fs.mkdirSync(gzDir, { recursive: true });
+    fs.writeFileSync(path.join(gzDir, "statev2.sqlite.gz"), gzBuf);
+    logInfo(
+      `  🗜️ 数据库已压缩：${(rawBuf.length / 1048576).toFixed(2)} MB → ${(gzBuf.length / 1048576).toFixed(2)} MB（节省 ${Math.max(0, Math.round((1 - gzBuf.length / rawBuf.length) * 100))}%），正在上传...`,
+      "info"
+    );
+    await backend.syncDirToRemote(gzDir, "db", { verbose: true });
+  } else {
+    await backend.syncDirToRemote(dbStage, "db", { verbose: true });
+  }
+}
+
+async function downloadDatabaseSmart(backend, dstDir) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  const gzPath = path.join(dstDir, "statev2.sqlite.gz");
+  const rawPath = path.join(dstDir, "statev2.sqlite");
+  const gotGz = await backend.downloadFile("db/statev2.sqlite.gz", gzPath, { optional: true, quiet: true });
+  if (gotGz && fs.existsSync(gzPath) && fs.statSync(gzPath).size > 0) {
+    const gzBuf = fs.readFileSync(gzPath);
+    const rawBuf = zlib.gunzipSync(gzBuf);
+    fs.writeFileSync(rawPath, rawBuf);
+    fs.rmSync(gzPath, { force: true });
+    logInfo(
+      `  🗜️ 已拉取压缩数据库并解压：${(gzBuf.length / 1048576).toFixed(2)} MB → ${(rawBuf.length / 1048576).toFixed(2)} MB`,
+      "ok"
+    );
+    return rawPath;
+  }
+  await backend.copyDirFromRemote("db", dstDir, { verbose: true });
+  return rawPath;
+}
+
+async function syncDirSmart({
+  mode,
+  localDir,
+  legacyRemotePath,
+  bundleRemotePath,
+  backend,
+  cfg,
+  filter = undefined,
+  strategy = "sharded",
+  label = "",
+  stage,
+}) {
+  const useBundle = cfg.fastBundleAll !== false;
+  if (useBundle) {
+    if (mode === "push") {
+      if (!fs.existsSync(localDir)) return;
+      await syncBundledDir({
+        mode: "push",
+        localDir,
+        remoteBundleSubpath: bundleRemotePath,
+        backend,
+        filter,
+        strategy,
+        stageDir: stage,
+        label,
+        log: logInfo,
+      });
+      return;
+    }
+    if (mode === "pull") {
+      const bRes = await syncBundledDir({
+        mode: "pull",
+        localDir,
+        remoteBundleSubpath: bundleRemotePath,
+        backend,
+        filter,
+        strategy,
+        stageDir: stage,
+        label,
+        log: logInfo,
+      });
+      if (bRes.fallbackLegacy && (await backend.pathExists(legacyRemotePath))) {
+        logInfo(`  ℹ️ [${label || legacyRemotePath}] 远端尚未生成压缩包，自动兼容拉取旧版目录...`, "info");
+        fs.mkdirSync(localDir, { recursive: true });
+        await backend.copyDirFromRemote(legacyRemotePath, localDir, { updateOnly: true, filter, verbose: true });
+      }
+      return;
+    }
+    if (mode === "merge") {
+      fs.mkdirSync(localDir, { recursive: true });
+      const mRes = await syncBundledDir({
+        mode: "merge",
+        localDir,
+        remoteBundleSubpath: bundleRemotePath,
+        backend,
+        filter,
+        strategy,
+        stageDir: stage,
+        label,
+        log: logInfo,
+      });
+      if (mRes.fallbackLegacy) {
+        if (await backend.pathExists(legacyRemotePath)) {
+          logInfo(`  ℹ️ [${label || legacyRemotePath}] 首次升级压缩归档：先合并旧版远端文件，再生成归档快照...`, "info");
+          await backend.copyDirFromRemote(legacyRemotePath, localDir, { updateOnly: true, filter, verbose: true });
+        }
+        await syncBundledDir({
+          mode: "push",
+          localDir,
+          remoteBundleSubpath: bundleRemotePath,
+          backend,
+          filter,
+          strategy,
+          stageDir: stage,
+          label,
+          log: logInfo,
+        });
+      }
+      return;
+    }
+  }
+
+  // Legacy per-file mode (when fastBundleAll === false)
+  if (mode === "push") {
+    if (fs.existsSync(localDir)) {
+      await backend.syncDirToRemote(localDir, legacyRemotePath, { filter, verbose: true });
+    }
+  } else if (mode === "pull") {
+    if (await backend.pathExists(legacyRemotePath)) {
+      fs.mkdirSync(localDir, { recursive: true });
+      await backend.syncDirFromRemote(legacyRemotePath, localDir, { filter, verbose: true });
+    }
+  } else if (mode === "merge") {
+    fs.mkdirSync(localDir, { recursive: true });
+    if (await backend.pathExists(legacyRemotePath)) {
+      await backend.copyDirFromRemote(legacyRemotePath, localDir, { updateOnly: true, filter, verbose: true });
+    }
+    await backend.copyDirToRemote(localDir, legacyRemotePath, { updateOnly: true, filter, verbose: true });
+  }
 }
 
 function agentExcludeFilterSpec(spec) {
@@ -970,6 +1118,11 @@ async function syncAllAgents(mode, backend, cfg, stage) {
   // 1. Antigravity (special handling for brain exclusions + conversation_summaries.db)
   if (cfg.agents && cfg.agents.antigravity) {
     logInfo("  ✨ 同步 Antigravity 会话数据...", "info");
+    const agSubs = [
+      { sub: "conversations", strategy: "sharded" },
+      { sub: "brain", strategy: "per-folder" },
+      { sub: "annotations", strategy: "sharded" },
+    ];
     if (mode === "push") {
       const agRoot = path.join(T3_USERDATA, "providers", "antigravity");
       if (fs.existsSync(agRoot)) {
@@ -977,11 +1130,22 @@ async function syncAllAgents(mode, backend, cfg, stage) {
           const acp = path.join(agRoot, hd.name, "antigravity-acp");
           if (!fs.existsSync(acp)) continue;
           const rAcp = `providers/antigravity/${hd.name}/antigravity-acp`;
-          for (const sub of ["conversations", "brain", "annotations"]) {
+          for (const { sub, strategy } of agSubs) {
             const sDir = path.join(acp, sub);
             if (fs.existsSync(sDir)) {
               const filter = sub === "brain" ? brainFilterSpec(cfg) : undefined;
-              await backend.syncDirToRemote(sDir, `${rAcp}/${sub}`, { filter });
+              await syncDirSmart({
+                mode: "push",
+                localDir: sDir,
+                legacyRemotePath: `${rAcp}/${sub}`,
+                bundleRemotePath: `${rAcp}/${sub}-bundles`,
+                backend,
+                cfg,
+                filter,
+                strategy,
+                label: `Antigravity/${sub}`,
+                stage,
+              });
             }
           }
           const sumDb = path.join(acp, "conversation_summaries.db");
@@ -999,13 +1163,21 @@ async function syncAllAgents(mode, backend, cfg, stage) {
           const rAcp = `providers/antigravity/${h}/antigravity-acp`;
           const lAcp = path.join(T3_USERDATA, "providers", "antigravity", h, "antigravity-acp");
           fs.mkdirSync(lAcp, { recursive: true });
-          for (const sub of ["conversations", "brain", "annotations"]) {
-            if (await backend.pathExists(`${rAcp}/${sub}`)) {
-              const lSub = path.join(lAcp, sub);
-              fs.mkdirSync(lSub, { recursive: true });
-              const filter = sub === "brain" ? brainFilterSpec(cfg) : undefined;
-              await backend.syncDirFromRemote(`${rAcp}/${sub}`, lSub, { filter });
-            }
+          for (const { sub, strategy } of agSubs) {
+            const lSub = path.join(lAcp, sub);
+            const filter = sub === "brain" ? brainFilterSpec(cfg) : undefined;
+            await syncDirSmart({
+              mode: "pull",
+              localDir: lSub,
+              legacyRemotePath: `${rAcp}/${sub}`,
+              bundleRemotePath: `${rAcp}/${sub}-bundles`,
+              backend,
+              cfg,
+              filter,
+              strategy,
+              label: `Antigravity/${sub}`,
+              stage,
+            });
           }
           if (await backend.pathExists(`${rAcp}/summaries-db`)) {
             const sumStage = path.join(stage, `sum-${h}`);
@@ -1030,14 +1202,21 @@ async function syncAllAgents(mode, backend, cfg, stage) {
         const lAcp = path.join(T3_USERDATA, "providers", "antigravity", h, "antigravity-acp");
         const rAcp = `providers/antigravity/${h}/antigravity-acp`;
         fs.mkdirSync(lAcp, { recursive: true });
-        for (const sub of ["conversations", "brain", "annotations"]) {
+        for (const { sub, strategy } of agSubs) {
           const lSub = path.join(lAcp, sub);
-          fs.mkdirSync(lSub, { recursive: true });
           const filter = sub === "brain" ? brainFilterSpec(cfg) : undefined;
-          if (await backend.pathExists(`${rAcp}/${sub}`)) {
-            await backend.copyDirFromRemote(`${rAcp}/${sub}`, lSub, { updateOnly: true, filter });
-          }
-          await backend.copyDirToRemote(lSub, `${rAcp}/${sub}`, { updateOnly: true, filter });
+          await syncDirSmart({
+            mode: "merge",
+            localDir: lSub,
+            legacyRemotePath: `${rAcp}/${sub}`,
+            bundleRemotePath: `${rAcp}/${sub}-bundles`,
+            backend,
+            cfg,
+            filter,
+            strategy,
+            label: `Antigravity/${sub}`,
+            stage,
+          });
         }
         const lSum = path.join(lAcp, "conversation_summaries.db");
         const sumCloud = path.join(stage, `sum-cloud-${h}`);
@@ -1073,25 +1252,24 @@ async function syncAllAgents(mode, backend, cfg, stage) {
     let anyFound = false;
     for (const d of spec.dirs || []) {
       const rPath = d.remoteSub;
+      const bPath = `${d.remoteSub}-bundles`;
+      const hasLocal = fs.existsSync(d.local);
       if (mode === "push") {
-        if (fs.existsSync(d.local)) {
+        if (hasLocal) {
           if (!anyFound) { logInfo(`  ${spec.icon} 同步 ${spec.name} 会话...`, "info"); anyFound = true; }
-          await backend.syncDirToRemote(d.local, rPath, { filter });
+          await syncDirSmart({ mode: "push", localDir: d.local, legacyRemotePath: rPath, bundleRemotePath: bPath, backend, cfg, filter, strategy: "per-folder", label: spec.name, stage });
         }
       } else if (mode === "pull") {
-        if (await backend.pathExists(rPath)) {
+        const hasRemote = (await backend.pathExists(bPath)) || (await backend.pathExists(rPath));
+        if (hasRemote) {
           if (!anyFound) { logInfo(`  ${spec.icon} 拉取 ${spec.name} 会话...`, "info"); anyFound = true; }
-          fs.mkdirSync(d.local, { recursive: true });
-          await backend.copyDirFromRemote(rPath, d.local, { updateOnly: true, filter });
+          await syncDirSmart({ mode: "pull", localDir: d.local, legacyRemotePath: rPath, bundleRemotePath: bPath, backend, cfg, filter, strategy: "per-folder", label: spec.name, stage });
         }
       } else if (mode === "merge") {
-        const hasRemote = await backend.pathExists(rPath);
-        const hasLocal = fs.existsSync(d.local);
+        const hasRemote = (await backend.pathExists(bPath)) || (await backend.pathExists(rPath));
         if (hasRemote || hasLocal) {
           if (!anyFound) { logInfo(`  ${spec.icon} 双向合并 ${spec.name} 会话...`, "info"); anyFound = true; }
-          fs.mkdirSync(d.local, { recursive: true });
-          if (hasRemote) await backend.copyDirFromRemote(rPath, d.local, { updateOnly: true, filter });
-          if (hasLocal) await backend.copyDirToRemote(d.local, rPath, { updateOnly: true, filter });
+          await syncDirSmart({ mode: "merge", localDir: d.local, legacyRemotePath: rPath, bundleRemotePath: bPath, backend, cfg, filter, strategy: "per-folder", label: spec.name, stage });
         }
       }
     }
@@ -1343,17 +1521,26 @@ async function executeJob(action) {
     if (action === "push") {
       setProgress(10, `[1/6] 压缩 WAL 并上传 statev2.sqlite（${backend.label}）...`);
       logInfo(`[1/6] 正在合并 WAL 并上传 statev2.sqlite 到 ${backend.label} (${backend.displayTarget})...`, "info");
-      const dbStage = path.join(stage, "db");
-      copySqliteTriplet(T3_USERDATA, dbStage, "statev2.sqlite");
-      runMergeHelper(["checkpoint", path.join(dbStage, "statev2.sqlite")]);
-      await backend.syncDirToRemote(dbStage, "db", { verbose: true });
+      await uploadDatabaseSmart(T3_USERDATA, backend, cfg, stage);
 
       setProgress(28, "[2/6] 同步附件与截图...");
       if (cfg.syncAttachments) {
         logInfo("[2/6] 同步 attachments & browser-artifacts...", "info");
         for (const f of ["attachments", "browser-artifacts"]) {
           const d = path.join(T3_USERDATA, f);
-          if (fs.existsSync(d)) await backend.syncDirToRemote(d, f);
+          if (fs.existsSync(d)) {
+            await syncDirSmart({
+              mode: "push",
+              localDir: d,
+              legacyRemotePath: f,
+              bundleRemotePath: `${f}-bundles`,
+              backend,
+              cfg,
+              strategy: "sharded",
+              label: f,
+              stage,
+            });
+          }
         }
       } else {
         logInfo("[2/6] 已跳过附件同步。");
@@ -1407,9 +1594,7 @@ async function executeJob(action) {
       setProgress(10, `[1/6] 下载云端 statev2.sqlite 到临时区（${backend.label}）...`);
       logInfo(`[1/6] 正在从 ${backend.label} 下载 statev2.sqlite...`, "info");
       const dbStage = path.join(stage, "db");
-      fs.mkdirSync(dbStage, { recursive: true });
-      await backend.copyDirFromRemote("db", dbStage);
-      const stagedDb = path.join(dbStage, "statev2.sqlite");
+      const stagedDb = await downloadDatabaseSmart(backend, dbStage);
       if (!fs.existsSync(stagedDb) || fs.statSync(stagedDb).size === 0) {
         throw new Error("下载的 statev2.sqlite 为空或缺失，已中止且未改动本机数据库！");
       }
@@ -1424,11 +1609,18 @@ async function executeJob(action) {
       setProgress(42, "[3/6] 同步附件与截图...");
       if (cfg.syncAttachments) {
         for (const f of ["attachments", "browser-artifacts"]) {
-          if (await backend.pathExists(f)) {
-            const d = path.join(T3_USERDATA, f);
-            fs.mkdirSync(d, { recursive: true });
-            await backend.syncDirFromRemote(f, d);
-          }
+          const d = path.join(T3_USERDATA, f);
+          await syncDirSmart({
+            mode: "pull",
+            localDir: d,
+            legacyRemotePath: f,
+            bundleRemotePath: `${f}-bundles`,
+            backend,
+            cfg,
+            strategy: "sharded",
+            label: f,
+            stage,
+          });
         }
       }
 
@@ -1486,9 +1678,7 @@ async function executeJob(action) {
       setProgress(10, `[1/7] 下载远端 statev2.sqlite 准备合并（${backend.label}）...`);
       logInfo(`[1/7] 正在从 ${backend.label} 下载 statev2.sqlite...`, "info");
       const cloudDbDir = path.join(stage, "cloud-db");
-      fs.mkdirSync(cloudDbDir, { recursive: true });
-      await backend.copyDirFromRemote("db", cloudDbDir);
-      const cloudDbPath = path.join(cloudDbDir, "statev2.sqlite");
+      const cloudDbPath = await downloadDatabaseSmart(backend, cloudDbDir);
       if (!fs.existsSync(cloudDbPath) || fs.statSync(cloudDbPath).size === 0) {
         throw new Error("远端 statev2.sqlite 缺失，无法合并。");
       }
@@ -1517,20 +1707,23 @@ async function executeJob(action) {
       copySqliteTriplet(mergedDbDir, T3_USERDATA, "statev2.sqlite");
       runAutoPathRemap(cfg, remoteMeta);
 
-      const uploadDbDir = path.join(stage, "upload-db");
-      copySqliteTriplet(T3_USERDATA, uploadDbDir, "statev2.sqlite");
-      runMergeHelper(["checkpoint", path.join(uploadDbDir, "statev2.sqlite")]);
-      await backend.syncDirToRemote(uploadDbDir, "db");
+      await uploadDatabaseSmart(T3_USERDATA, backend, cfg, stage);
 
       setProgress(54, "[4/7] 双向并集同步附件与截图...");
       if (cfg.syncAttachments) {
         for (const f of ["attachments", "browser-artifacts"]) {
           const d = path.join(T3_USERDATA, f);
-          fs.mkdirSync(d, { recursive: true });
-          if (await backend.pathExists(f)) {
-            await backend.copyDirFromRemote(f, d, { updateOnly: true });
-          }
-          await backend.copyDirToRemote(d, f, { updateOnly: true });
+          await syncDirSmart({
+            mode: "merge",
+            localDir: d,
+            legacyRemotePath: f,
+            bundleRemotePath: `${f}-bundles`,
+            backend,
+            cfg,
+            strategy: "sharded",
+            label: f,
+            stage,
+          });
         }
       }
 

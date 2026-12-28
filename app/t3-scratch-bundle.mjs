@@ -9,6 +9,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { compileFilter } from "./t3-storage-backend.mjs";
 
 export const DEFAULT_EXCLUDED_DIRS = [
   "node_modules",
@@ -341,7 +342,7 @@ function padTo512(len) {
 /**
  * Pack an array of { relPath, data: Buffer, mtimeSec } into a .tar.gz Buffer.
  */
-export function createTarGzBuffer(fileItems) {
+export function createTarGzBuffer(fileItems, { level = 3 } = {}) {
   const chunks = [];
   for (let i = 0; i < fileItems.length; i++) {
     const item = fileItems[i];
@@ -385,7 +386,7 @@ export function createTarGzBuffer(fileItems) {
   // Two 512-byte zero blocks mark end-of-archive
   chunks.push(Buffer.alloc(1024, 0));
   const tarBuf = Buffer.concat(chunks);
-  return zlib.gzipSync(tarBuf, { level: 6 });
+  return zlib.gzipSync(tarBuf, { level });
 }
 
 function readTarString(buf, start, len) {
@@ -977,6 +978,375 @@ export async function syncScratchBundles({
   }
 
   throw new Error(`Unsupported scratch bundle sync mode: ${mode}`);
+}
+
+// ---------------------------------------------------------------------------
+// Universal Incremental Directory Bundler (Per-Folder or Hash-Sharded .tar.gz)
+// Works for attachments, browser-artifacts, Antigravity (brain/conversations/annotations),
+// Claude, Codex, Cursor, OpenCode, Kiro across ALL 3 backends (GDrive / R2-S3 / Local Folder).
+// ---------------------------------------------------------------------------
+
+const UNIVERSAL_MANIFEST = "bundle-manifest.json";
+
+function walkFilteredFiles(rootDir, compiledFilter) {
+  const files = [];
+  if (!rootDir || !fs.existsSync(rootDir)) return files;
+  const walk = (absDir, relPrefix) => {
+    let items;
+    try { items = fs.readdirSync(absDir, { withFileTypes: true }); } catch { return; }
+    for (const de of items) {
+      const full = path.join(absDir, de.name);
+      let lst;
+      try { lst = fs.lstatSync(full); } catch { continue; }
+      if (lst.isSymbolicLink()) continue;
+      const rel = relPrefix ? `${relPrefix}/${de.name}` : de.name;
+      if (lst.isDirectory()) {
+        if (compiledFilter.shouldSkipDir(rel)) continue;
+        walk(full, rel);
+      } else if (lst.isFile()) {
+        if (!compiledFilter.shouldIncludeFile(rel, lst.size)) continue;
+        files.push({
+          fullPath: full,
+          relPath: rel,
+          size: lst.size,
+          mtimeSec: Math.max(0, Math.floor(lst.mtimeMs / 1000)),
+        });
+      }
+    }
+  };
+  walk(rootDir, "");
+  return files;
+}
+
+/**
+ * Partition filtered files under localDir into incremental bundle entries.
+ * - strategy="per-folder": each top-level folder is 1 bundle; loose root files share "_root_".
+ * - strategy="sharded":
+ *     - Large individual files (>= largeFileThresholdBytes, default 4 MB) get their OWN isolated
+ *       single-file entry so modifying 1 chat never re-uploads untouched huge .pb files!
+ *     - Remaining small/medium files: if total <= singleBundleLimitBytes (16 MB), pack into 1
+ *       single archive ("shard_all.tar.gz"); otherwise partition deterministically into `shardCount`
+ *       (default 8) hash shards ("shard_00.tar.gz" .. "shard_07.tar.gz").
+ */
+export function scanUniversalBundleEntries(localDir, {
+  filter = {},
+  strategy = "sharded",
+  shardCount = 8,
+  singleBundleLimitBytes = 16 * 1024 * 1024,
+  largeFileThresholdBytes = 4 * 1024 * 1024,
+} = {}) {
+  const compiled = compileFilter(filter);
+  const allFiles = walkFilteredFiles(localDir, compiled);
+  const groups = new Map();
+
+  if (strategy === "per-folder") {
+    for (const f of allFiles) {
+      const slashIdx = f.relPath.indexOf("/");
+      const key = slashIdx > 0 ? `dir:${f.relPath.slice(0, slashIdx)}` : "root";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(f);
+    }
+  } else {
+    const smallFiles = [];
+    let smallBytes = 0;
+    for (const f of allFiles) {
+      if (largeFileThresholdBytes > 0 && f.size >= largeFileThresholdBytes) {
+        const key = `file:${f.relPath}`;
+        groups.set(key, [f]);
+      } else {
+        smallFiles.push(f);
+        smallBytes += f.size;
+      }
+    }
+    if (smallFiles.length > 0) {
+      if (smallBytes <= singleBundleLimitBytes || smallFiles.length <= 24) {
+        groups.set("shard:all", smallFiles);
+      } else {
+        const nShards = Math.max(2, Math.min(32, shardCount));
+        for (const f of smallFiles) {
+          const h = crypto.createHash("sha256").update(f.relPath, "utf8").digest();
+          const idx = h.readUInt32BE(0) % nShards;
+          const key = `shard:${String(idx).padStart(2, "0")}`;
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(f);
+        }
+      }
+    }
+  }
+
+  const entries = new Map();
+  for (const [key, files] of groups.entries()) {
+    files.sort(codepointSort);
+    let rawBytes = 0;
+    for (const f of files) rawBytes += f.size;
+    entries.set(key, {
+      key,
+      archiveFile: makeSafeArchiveName(key),
+      files,
+      fileCount: files.length,
+      rawBytes,
+      fingerprint: computeFilesFingerprint(files),
+    });
+  }
+  return entries;
+}
+
+export async function syncBundledDir({
+  mode,
+  localDir,
+  remoteBundleSubpath,
+  backend,
+  filter = {},
+  strategy = "sharded",
+  shardCount = 8,
+  largeFileThresholdBytes = 4 * 1024 * 1024,
+  stageDir,
+  label = "",
+  log = () => {},
+}) {
+  const tag = label || remoteBundleSubpath;
+  const workDir = path.join(stageDir, `bundle-${crypto.randomBytes(4).toString("hex")}`);
+  const uploadDir = path.join(workDir, "upload");
+  const downloadDir = path.join(workDir, "download");
+  fs.mkdirSync(uploadDir, { recursive: true });
+  fs.mkdirSync(downloadDir, { recursive: true });
+
+  const nowIso = new Date().toISOString();
+  const manifestRemote = `${remoteBundleSubpath}/${UNIVERSAL_MANIFEST}`;
+  const tmpCloudManifest = path.join(workDir, `cloud-${UNIVERSAL_MANIFEST}`);
+  let cloudManifest = null;
+  try {
+    const ok = await backend.downloadFile(manifestRemote, tmpCloudManifest, { optional: true, quiet: true });
+    if (ok && fs.existsSync(tmpCloudManifest)) {
+      const parsed = JSON.parse(fs.readFileSync(tmpCloudManifest, "utf8"));
+      if (parsed && typeof parsed === "object" && parsed.entries && typeof parsed.entries === "object") {
+        cloudManifest = parsed;
+      }
+    }
+  } catch {}
+
+  const cloudEntries = (cloudManifest && cloudManifest.entries) ? cloudManifest.entries : {};
+  const scanOpts = { filter, strategy, shardCount, largeFileThresholdBytes };
+
+  const packOne = (entry, dstPath) => {
+    const items = entry.files.map((f) => ({
+      relPath: f.relPath,
+      data: fs.readFileSync(f.fullPath),
+      mtimeSec: f.mtimeSec,
+    }));
+    // Use level 1 for already-compressed / large single binary files (>= 4MB), level 3 otherwise
+    const level = (entry.fileCount === 1 && entry.rawBytes >= largeFileThresholdBytes) ? 1 : 3;
+    const gz = createTarGzBuffer(items, { level });
+    fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+    fs.writeFileSync(dstPath, gz);
+    return { archiveBytes: gz.length };
+  };
+
+  const makeEntryMeta = (entry, archiveBytes) => ({
+    key: entry.key,
+    archiveFile: entry.archiveFile,
+    fingerprint: entry.fingerprint,
+    fileCount: entry.fileCount,
+    rawBytes: entry.rawBytes,
+    archiveBytes,
+    updatedAtUtc: nowIso,
+  });
+
+  if (mode === "push") {
+    const localEntries = scanUniversalBundleEntries(localDir, scanOpts);
+    const nextManifestEntries = {};
+    let uploaded = 0;
+    let skipped = 0;
+    let totalBytes = 0;
+    let totalFilesPacked = 0;
+
+    for (const [key, entry] of localEntries.entries()) {
+      const prev = cloudEntries[key];
+      if (prev && prev.fingerprint === entry.fingerprint && prev.archiveFile === entry.archiveFile) {
+        nextManifestEntries[key] = prev;
+        skipped += 1;
+        continue;
+      }
+      const dst = path.join(uploadDir, entry.archiveFile);
+      const packed = packOne(entry, dst);
+      totalBytes += packed.archiveBytes;
+      totalFilesPacked += entry.fileCount;
+      nextManifestEntries[key] = makeEntryMeta(entry, packed.archiveBytes);
+      uploaded += 1;
+    }
+
+    if (uploaded > 0) {
+      const mb = (totalBytes / 1048576).toFixed(2);
+      log(`  📦 [${tag}] 已打包 ${totalFilesPacked} 个文件为 ${uploaded} 个压缩包（共 ${mb} MB，跳过 ${skipped} 个未变包），正在极速上传...`, "info");
+      await backend.copyDirToRemote(uploadDir, remoteBundleSubpath, { verbose: true });
+    } else {
+      log(`  ✨ [${tag}] 所有 ${skipped} 个归档包指纹与远端一致，0 改动跳过。`, "ok");
+    }
+
+    const keepFiles = new Set(Object.values(nextManifestEntries).map((e) => e.archiveFile));
+    let deleted = 0;
+    for (const prev of Object.values(cloudEntries)) {
+      if (prev && prev.archiveFile && !keepFiles.has(prev.archiveFile)) {
+        try {
+          const safeOld = validateSafeArchiveFilename(prev.archiveFile);
+          await backend.deleteFile(`${remoteBundleSubpath}/${safeOld}`);
+          deleted += 1;
+        } catch {}
+      }
+    }
+
+    if (uploaded > 0 || deleted > 0 || !cloudManifest) {
+      const manifestOut = path.join(workDir, UNIVERSAL_MANIFEST);
+      fs.writeFileSync(
+        manifestOut,
+        JSON.stringify({ version: 1, strategy, updatedAtUtc: nowIso, entries: nextManifestEntries }, null, 2),
+        "utf8"
+      );
+      await backend.uploadFile(manifestOut, manifestRemote, { quiet: true });
+    }
+
+    return { ok: true, mode, uploaded, downloaded: 0, merged: 0, skipped, deleted };
+  }
+
+  if (mode === "pull") {
+    if (!cloudManifest) {
+      return { ok: true, mode, fallbackLegacy: true, uploaded: 0, downloaded: 0, merged: 0, skipped: 0, deleted: 0 };
+    }
+    fs.mkdirSync(localDir, { recursive: true });
+    const localEntries = scanUniversalBundleEntries(localDir, scanOpts);
+    const toDownload = [];
+    let skipped = 0;
+
+    for (const [key, cEntry] of Object.entries(cloudEntries)) {
+      const lEntry = localEntries.get(key);
+      if (lEntry && lEntry.fingerprint === cEntry.fingerprint) {
+        skipped += 1;
+        continue;
+      }
+      toDownload.push(cEntry);
+    }
+
+    if (toDownload.length > 0) {
+      log(`  📦 [${tag}] 正在极速拉取 ${toDownload.length} 个变更压缩包（跳过 ${skipped} 个一致包）...`, "info");
+      const safeFiles = toDownload.map((c) => validateSafeArchiveFilename(c.archiveFile));
+      if (safeFiles.length === 1) {
+        await backend.downloadFile(`${remoteBundleSubpath}/${safeFiles[0]}`, path.join(downloadDir, safeFiles[0]));
+      } else {
+        await backend.copyDirFromRemote(remoteBundleSubpath, downloadDir, { filter: { includeFiles: safeFiles }, verbose: true });
+      }
+      for (const cEntry of toDownload) {
+        const safeAf = validateSafeArchiveFilename(cEntry.archiveFile);
+        extractArchiveToDir(path.join(downloadDir, safeAf), localDir);
+      }
+      log(`  ✅ [${tag}] 已解压还原 ${toDownload.length} 个归档包。`, "ok");
+    } else {
+      log(`  ✨ [${tag}] 本地 ${skipped} 个归档包已与远端完全一致。`, "ok");
+    }
+
+    return { ok: true, mode, uploaded: 0, downloaded: toDownload.length, merged: 0, skipped, deleted: 0 };
+  }
+
+  if (mode === "merge") {
+    fs.mkdirSync(localDir, { recursive: true });
+    if (!cloudManifest) {
+      return { ok: true, mode, fallbackLegacy: true, uploaded: 0, downloaded: 0, merged: 0, skipped: 0, deleted: 0 };
+    }
+    const localEntries = scanUniversalBundleEntries(localDir, scanOpts);
+    const allKeys = new Set([...localEntries.keys(), ...Object.keys(cloudEntries)]);
+    const needDownload = [];
+    for (const key of allKeys) {
+      const lEntry = localEntries.get(key) || null;
+      const cEntry = cloudEntries[key] || null;
+      if (cEntry && (!lEntry || lEntry.fingerprint !== cEntry.fingerprint)) {
+        needDownload.push(cEntry);
+      }
+    }
+
+    if (needDownload.length > 0) {
+      log(`  📦 [${tag}] 正在并发拉取 ${needDownload.length} 个差异压缩包...`, "info");
+      const safeFiles = needDownload.map((c) => validateSafeArchiveFilename(c.archiveFile));
+      if (safeFiles.length === 1) {
+        await backend.downloadFile(`${remoteBundleSubpath}/${safeFiles[0]}`, path.join(downloadDir, safeFiles[0]));
+      } else {
+        await backend.copyDirFromRemote(remoteBundleSubpath, downloadDir, { filter: { includeFiles: safeFiles }, verbose: true });
+      }
+    }
+
+    const mergedManifestEntries = {};
+    let uploaded = 0;
+    let downloaded = 0;
+    let merged = 0;
+    let skipped = 0;
+
+    for (const key of allKeys) {
+      const lEntry = localEntries.get(key) || null;
+      const cEntry = cloudEntries[key] || null;
+
+      if (lEntry && cEntry && lEntry.fingerprint === cEntry.fingerprint) {
+        mergedManifestEntries[key] = cEntry;
+        skipped += 1;
+        continue;
+      }
+      if (lEntry && !cEntry) {
+        const packed = packOne(lEntry, path.join(uploadDir, lEntry.archiveFile));
+        mergedManifestEntries[key] = makeEntryMeta(lEntry, packed.archiveBytes);
+        uploaded += 1;
+        continue;
+      }
+      if (!lEntry && cEntry) {
+        const safeAf = validateSafeArchiveFilename(cEntry.archiveFile);
+        extractArchiveToDir(path.join(downloadDir, safeAf), localDir);
+        mergedManifestEntries[key] = cEntry;
+        downloaded += 1;
+        continue;
+      }
+
+      // Both exist with different fingerprints -> file-level newer-mtime union merge!
+      const safeAf = validateSafeArchiveFilename(cEntry.archiveFile);
+      mergeDirWithArchive(localDir, path.join(downloadDir, safeAf));
+      merged += 1;
+    }
+
+    // Re-scan merged keys so merged archives reflect the exact union state
+    if (merged > 0) {
+      const refreshedEntries = scanUniversalBundleEntries(localDir, scanOpts);
+      for (const key of allKeys) {
+        if (mergedManifestEntries[key]) continue;
+        const rEntry = refreshedEntries.get(key);
+        const cEntry = cloudEntries[key];
+        if (rEntry) {
+          if (cEntry && rEntry.fingerprint === cEntry.fingerprint) {
+            mergedManifestEntries[key] = cEntry;
+          } else {
+            const packed = packOne(rEntry, path.join(uploadDir, rEntry.archiveFile));
+            mergedManifestEntries[key] = makeEntryMeta(rEntry, packed.archiveBytes);
+            uploaded += 1;
+          }
+        } else if (cEntry) {
+          mergedManifestEntries[key] = cEntry;
+        }
+      }
+    }
+
+    if (uploaded > 0) {
+      log(`  📦 [${tag}] 正在上传 ${uploaded} 个合并/新增压缩包...`, "info");
+      await backend.copyDirToRemote(uploadDir, remoteBundleSubpath, { verbose: true });
+    }
+    if (uploaded > 0 || merged > 0) {
+      const manifestOut = path.join(workDir, UNIVERSAL_MANIFEST);
+      fs.writeFileSync(
+        manifestOut,
+        JSON.stringify({ version: 1, strategy, updatedAtUtc: nowIso, entries: mergedManifestEntries }, null, 2),
+        "utf8"
+      );
+      await backend.uploadFile(manifestOut, manifestRemote, { quiet: true });
+    }
+
+    log(`  ✅ [${tag}] 归档合并完成：上传 ${uploaded}、下载 ${downloaded}、双向合并 ${merged}、跳过一致 ${skipped}。`, "ok");
+    return { ok: true, mode, uploaded, downloaded, merged, skipped, deleted: 0 };
+  }
+
+  throw new Error(`Unsupported syncBundledDir mode: ${mode}`);
 }
 
 // ---------------------------------------------------------------------------

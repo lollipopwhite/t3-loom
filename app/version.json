@@ -1,19 +1,19 @@
 {
   "name": "T3 Loom",
   "slug": "t3-loom",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "releaseDate": "2026-12-28",
   "updateUrl": "https://t3-loom.pages.dev/manifest.json",
   "websiteUrl": "https://t3-loom.pages.dev",
   "repoUrl": "https://github.com/lollipopwhite/t3-loom",
   "changelog": [
-    "新增完整中英双语切换（EN / 中文）：桌面端 App 顶栏与下载官网均支持一键实时切换语言并自动记忆偏好",
-    "保留全部多后端存储支持（本地同步文件夹 / Cloudflare R2 & S3 / Google Drive）与零配置丢失在线热更新",
-    "双语 GitHub 文档与中英文更新日志，方便全球用户直接上手"
+    "全量极速压缩打包（10~50× 提速）：statev2.sqlite 自动 Gzip 压缩（缩小 ~3.3×），附件、截图与全部 Agent 会话目录自动按分片/会话打成增量 .tar.gz 归档（>=4MB 大文件独立隔离不重复上传），仍支持文件级 MERGE 与旧快照自动兼容",
+    "Antigravity 极速模式新增过滤 brain/*/scratch/** 与 brain/*/.tempmediaStorage/**，跳过数千个临时缓存与 Chrome 碎片文件，完整保留对话产物、上传图片与 .system_generated/swarm/ 看板",
+    "全阶段开启实时传输进度日志（每 5 秒输出实时速度、已传体积与 ETA），同步状态一目了然"
   ],
   "changelogEn": [
-    "Full Bilingual UI (EN / 中文): 1-click instant language switcher in both the T3 Loom desktop app and the download website, with persistent preference",
-    "Preserves all 3 storage backends (Local Sync Folder / Cloudflare R2 & S3 / Google Drive) and zero-config-loss in-app self-updates",
-    "Bilingual GitHub README and release changelogs for effortless onboarding"
+    "Full-Scope Fast Bundling (10–50× faster): Gzip-compresses statev2.sqlite (~3.3× smaller) and packs attachments & all coding agent folders into incremental .tar.gz shards (isolating >=4 MB files so untouched chats never re-upload), with file-level MERGE and automatic legacy fallback",
+    "Antigravity Turbo Mode now also excludes brain/*/scratch/** and brain/*/.tempmediaStorage/**, skipping thousands of temp browser/media cache files while preserving artifacts, uploads, and .system_generated/swarm/ boards",
+    "Live transfer stats (--stats 5s) across all sync phases so speed, transferred size, and ETA stream cleanly in real time"
   ]
 }

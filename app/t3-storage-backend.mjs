@@ -1155,7 +1155,7 @@ function createGDriveBackend(cfg, { rcloneExe, runRcloneAsync, log = () => {} } 
 
     async syncDirToRemote(localDir, relPath, opts = {}) {
       const extra = [];
-      if (opts.verbose) extra.push("--stats-one-line", "-v");
+      if (opts.verbose) extra.push("--stats", "5s", "--stats-one-line", "-v");
       await runRc(["sync", localDir, remotePathOf(relPath), ...extra, ...perfArgs, ...buildRcloneFilterArgs(opts.filter)], {
         quiet: !!opts.quiet,
       });
@@ -1164,14 +1164,18 @@ function createGDriveBackend(cfg, { rcloneExe, runRcloneAsync, log = () => {} } 
 
     async syncDirFromRemote(relPath, localDir, opts = {}) {
       fs.mkdirSync(localDir, { recursive: true });
-      await runRc(["sync", remotePathOf(relPath), localDir, ...perfArgs, ...buildRcloneFilterArgs(opts.filter)], {
+      const extra = [];
+      if (opts.verbose) extra.push("--stats", "5s", "--stats-one-line", "-v");
+      await runRc(["sync", remotePathOf(relPath), localDir, ...extra, ...perfArgs, ...buildRcloneFilterArgs(opts.filter)], {
         quiet: !!opts.quiet,
       });
       return true;
     },
 
     async copyDirToRemote(localDir, relPath, opts = {}) {
-      const extra = opts.updateOnly ? ["--update"] : [];
+      const extra = [];
+      if (opts.updateOnly) extra.push("--update");
+      if (opts.verbose) extra.push("--stats", "5s", "--stats-one-line", "-v");
       await runRc(["copy", localDir, remotePathOf(relPath), ...extra, ...perfArgs, ...buildRcloneFilterArgs(opts.filter)], {
         quiet: !!opts.quiet,
       });
@@ -1180,7 +1184,9 @@ function createGDriveBackend(cfg, { rcloneExe, runRcloneAsync, log = () => {} } 
 
     async copyDirFromRemote(relPath, localDir, opts = {}) {
       fs.mkdirSync(localDir, { recursive: true });
-      const extra = opts.updateOnly ? ["--update"] : [];
+      const extra = [];
+      if (opts.updateOnly) extra.push("--update");
+      if (opts.verbose) extra.push("--stats", "5s", "--stats-one-line", "-v");
       await runRc(["copy", remotePathOf(relPath), localDir, ...extra, ...perfArgs, ...buildRcloneFilterArgs(opts.filter)], {
         quiet: !!opts.quiet,
       });

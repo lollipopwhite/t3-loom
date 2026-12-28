@@ -1221,10 +1221,10 @@
         <span class="tag accent">悬停每个选项可查看详细说明</span>
       </div>
       <div id="agentsGrid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"></div>
-      <div class="switch-row" style="margin-top:2px;" data-tip-title="Antigravity 极速模式说明（自动保留 Swarm 看板）" data-tip="brain/.system_generated 里的 steps/logs 存的是工具调用超长输出的临时截断日志（占 brain 文件总数的 95%，高达 2000+ 个小文件）。\n开启极速模式会精准跳过这些临时小日志，但仍会完整保留 .system_generated/swarm/（Swarm 公告板、成员与计划历史），既让同步提速 10~20 倍，又保证跨机可查看全部 Swarm 记录。">
+      <div class="switch-row" style="margin-top:2px;" data-tip-title="Antigravity 极速模式说明（自动保留 Swarm 看板）" data-tip="自动跳过 98% 的临时碎片文件：\n• brain/.system_generated/steps & logs（超长工具输出截断日志，但完整保留 .system_generated/swarm/ 看板历史）\n• brain/*/scratch（AI 一次性临时脚本、Chrome 临时缓存与中间产物）\n• brain/*/.tempmediaStorage（临时媒体渲染缓存）\n开启后通常可将 brain 从 10,000+ 文件瘦身至 ~300 个有效文件，提速 20~50 倍且完全不影响续聊、图片查看和 Swarm 看板。">
         <div class="switch-info">
-          <div class="switch-title">⚡ Antigravity 极速模式（跳过临时日志，保留 Swarm 看板）<span class="qmark">?</span></div>
-          <div class="switch-desc">跳过 95% 临时 steps/logs 小文件，保留 .system_generated/swarm/，提速 10~20 倍</div>
+          <div class="switch-title">⚡ Antigravity 极速模式（跳过临时日志/缓存，保留 Swarm 看板）<span class="qmark">?</span></div>
+          <div class="switch-desc">跳过 98% 临时 steps/logs、brain/*/scratch 与 .tempmediaStorage，保留 .system_generated/swarm/，提速 20~50 倍</div>
         </div>
         <label class="switch"><input type="checkbox" id="cfgExcludeBrainTemp" /><span class="slider"></span></label>
       </div>
@@ -1237,6 +1237,13 @@
         <span class="tag ok">核心库 statev2.sqlite 始终同步</span>
       </div>
       <div style="display:flex;flex-direction:column;gap:8px;">
+        <div class="switch-row" data-tip-title="全量极速压缩打包（数据库 .gz + 附件/Agent 分片归档）" data-tip="强烈推荐开启！专为突破 Google Drive 小文件限速并加速所有后端打造：\n• statev2.sqlite 自动 Gzip 压缩（体积缩小约 3.3×，如 156 MB → 47 MB）；\n• 附件、截图与全部 Agent 目录自动按分片/会话打包为 .tar.gz + SHA-256 指纹增量同步（>=4MB 大对话文件独立隔离，改 1 条对话绝不重传其他大文件）；\n• MERGE 仍支持单文件级「较新 mtime 胜出」零丢失双向合并，且自动兼容旧版未打包远端快照。">
+          <div class="switch-info">
+            <div class="switch-title">🗜️ 全量极速压缩打包（数据库 .gz + 附件/Agent 分片归档） <span class="qmark">?</span></div>
+            <div class="switch-desc">数据库缩小 3.3×，小文件按分片/会话增量打包上传，绕过限速提速 10~50×（支持 MERGE 与旧版兼容）</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgFastBundleAll" /><span class="slider"></span></label>
+        </div>
         <div class="switch-row" data-tip-title="聊天附件与浏览器截图" data-tip="对应 ~/.t3/userdata/attachments 和 browser-artifacts。\n开启后，你在聊天里粘贴的图片、上传的文档和网页截图在另一台电脑上也能完整显示。">
           <div class="switch-info">
             <div class="switch-title">🖼️ 聊天附件与浏览器截图 <span class="qmark">?</span></div>
@@ -1587,6 +1594,8 @@ const TOOLTIP_EN_BY_TITLE = {
   "本机自动备份与一键回滚": ["Local Auto-Backups & Rollback", "Every Pull or Merge automatically saves a backup to %USERPROFILE%\\.t3\\sync-backups\\. Restoring also backs up the current DB first."],
   "三大存储后端随时自由切换": ["3 Pluggable Storage Backends", "• Local Sync Folder: OneDrive/Dropbox/Syncthing/NAS/USB (zero rclone).\n• Cloudflare R2 / S3: Built-in AWS SigV4 (10 GB free on R2, zero rclone).\n• Google Drive: 100% compatible with existing rclone setups."],
   "启动时自动检查在线更新": ["Auto-Check Updates on Startup", "Quietly checks manifest.json in the background on startup.\nWhen updating, SHA-256 and a strict program-file allowlist are verified, preserving all settings and secrets."],
+  "全量极速压缩打包（数据库 .gz + 附件/Agent 分片归档）": ["Full-Scope Fast Bundling", "Recommended ON for maximum speed across all backends:\n• Compresses statev2.sqlite with gzip (~3.3× smaller, e.g. 156 MB → 47 MB)\n• Packs attachments & all agent folders into incremental .tar.gz shards (isolating >=4MB chat files so editing 1 chat never re-uploads others)\n• Keeps file-level newer-mtime MERGE & auto-compatible with legacy remote folders."],
+  "Antigravity 极速模式说明（自动保留 Swarm 看板）": ["Antigravity Turbo Mode (Keeps Swarm Boards)", "Skips 98% temporary bloat:\n• brain/.system_generated/steps & logs (while keeping .system_generated/swarm/)\n• brain/*/scratch (temporary scripts & Chrome profile caches)\n• brain/*/.tempmediaStorage (temp media caches)\nZero impact on resuming chats, viewing images, or Swarm Monitor."],
   "Swarm 实时监看看板": ["Swarm Live Monitor", "Read-only monitor for local Antigravity Swarm plans, members, board feed, and mention graph — safe to use while T3 Code is running."],
 };
 
@@ -1695,8 +1704,10 @@ const I18N_EXACT_EN = new Map([
   ["并发扫描数（Checkers）", "Parallel Checkers"],
   ["🤖 全部 Agent 对话上下文同步", "🤖 Coding Agent Context Sync"],
   ["悬停每个选项可查看详细说明", "Hover any option for details"],
-  ["⚡ Antigravity 极速模式（跳过临时日志，保留 Swarm 看板）", "⚡ Antigravity Turbo Mode (Skip Temp Logs, Keep Swarm Boards)"],
-  ["跳过 95% 临时 steps/logs 小文件，保留 .system_generated/swarm/，提速 10~20 倍", "Skips 95% tiny temp steps/logs while preserving .system_generated/swarm/ (10–20× faster)"],
+  ["⚡ Antigravity 极速模式（跳过临时日志/缓存，保留 Swarm 看板）", "⚡ Antigravity Turbo Mode (Skip Temp Logs & Caches, Keep Swarm)"],
+  ["跳过 98% 临时 steps/logs、brain/*/scratch 与 .tempmediaStorage，保留 .system_generated/swarm/，提速 20~50 倍", "Skips 98% temp steps/logs, brain/*/scratch & .tempmediaStorage while keeping .system_generated/swarm/ (20–50× faster)"],
+  ["🗜️ 全量极速压缩打包（数据库 .gz + 附件/Agent 分片归档）", "🗜️ Full-Scope Fast Bundling (Gzipped DB + Sharded Archives)"],
+  ["数据库缩小 3.3×，小文件按分片/会话增量打包上传，绕过限速提速 10~50×（支持 MERGE 与旧版兼容）", "Shrinks DB ~3.3× and packs attachments/agents into incremental .tar.gz shards (10–50× faster, full MERGE support)"],
   ["📦 同步内容与 Scratch 过滤", "📦 Sync Scope & Scratch Filters"],
   ["核心库 statev2.sqlite 始终同步", "Core DB statev2.sqlite always synced"],
   ["🖼️ 聊天附件与浏览器截图", "🖼️ Chat Attachments & Screenshots"],
@@ -2127,6 +2138,7 @@ function populateSettingsUI(st) {
   `).join("");
 
   document.getElementById("cfgExcludeBrainTemp").checked = !!p.excludeBrainTemp;
+  document.getElementById("cfgFastBundleAll").checked = p.fastBundleAll !== false;
   document.getElementById("cfgSyncAttachments").checked = !!p.syncAttachments;
   document.getElementById("cfgSyncSettings").checked = !!p.syncSettings;
   document.getElementById("cfgSyncClientUi").checked = !!p.syncClientUiSettings;
@@ -2166,6 +2178,7 @@ async function saveAllSettings() {
     s3Prefix: document.getElementById("cfgS3Prefix").value.trim() || "T3-Code-Sync",
     agents,
     excludeBrainTemp: document.getElementById("cfgExcludeBrainTemp").checked,
+    fastBundleAll: document.getElementById("cfgFastBundleAll").checked,
     syncAttachments: document.getElementById("cfgSyncAttachments").checked,
     syncSettings: document.getElementById("cfgSyncSettings").checked,
     syncClientUiSettings: document.getElementById("cfgSyncClientUi").checked,
