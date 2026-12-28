@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.4.1",
+    "releaseDate": "2026-12-28",
+    "changelog": [
+      "修复同步超过 2 GiB 超大文件时触发 Node.js Buffer 上限报错（File size is greater than 2 GiB）：全面升级为流式 TAR + Gzip + 分块直写与流式校验解压引擎，打包或解压 4 GB / 10 GB+ 超大文件全程仅占 < 4 MB 内存，彻底突破 2 GiB 限制"
+    ],
+    "changelogEn": [
+      "Fixed Node.js 2 GiB Buffer limit error ('File size is greater than 2 GiB') when syncing multi-GB files with Scratch max size set to Unlimited: upgraded bundler & extractor to a full streaming TAR + Gzip + chunked part pipeline using < 4 MB RAM regardless of file size"
+    ]
+  },
+  {
     "version": "1.4.0",
     "releaseDate": "2026-12-28",
     "changelog": [

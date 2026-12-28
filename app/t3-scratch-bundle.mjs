@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { compileFilter } from "./t3-storage-backend.mjs";
@@ -833,40 +834,492 @@ function buildManifestEntry(entry, packedMeta, nowIso) {
 }
 
 /**
- * Pack a scratch entry into uploadDir (auto-splitting into <= maxPackBytes parts if needed).
- * Resumable: if a content-addressed part already exists on remote, skips re-staging it!
+ * Compute SHA-256 of a file on disk using streaming I/O (handles > 2 GiB files with constant RAM).
+ */
+async function sha256FileStreaming(filePath) {
+  const hash = crypto.createHash("sha256");
+  const rs = fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+  for await (const chunk of rs) {
+    hash.update(chunk);
+  }
+  return hash.digest("hex").toUpperCase();
+}
+
+/**
+ * Verify all downloaded part files on disk using streaming SHA-256 (handles arbitrarily large archives with < 2 MB RAM).
+ */
+async function verifyPartsStreaming(downloadDir, partSpecs, expectedFullSha256 = "") {
+  const fullHash = crypto.createHash("sha256");
+  const resolvedPaths = [];
+  for (const spec of partSpecs) {
+    const safeName = validateSafeArchiveFilename(spec.filename);
+    const pPath = path.join(downloadDir, safeName);
+    if (!fs.existsSync(pPath)) {
+      throw new Error(`Missing downloaded chunk: ${safeName}`);
+    }
+    const partHash = crypto.createHash("sha256");
+    const rs = fs.createReadStream(pPath, { highWaterMark: 1024 * 1024 });
+    for await (const chunk of rs) {
+      partHash.update(chunk);
+      fullHash.update(chunk);
+    }
+    if (spec.sha256) {
+      const actual = partHash.digest("hex").toUpperCase();
+      if (actual !== String(spec.sha256).toUpperCase()) {
+        throw new Error(`Chunk SHA-256 mismatch for ${safeName}: expected ${spec.sha256}, got ${actual}`);
+      }
+    }
+    resolvedPaths.push(pPath);
+  }
+  if (expectedFullSha256) {
+    const actualFull = fullHash.digest("hex").toUpperCase();
+    if (actualFull !== String(expectedFullSha256).toUpperCase()) {
+      throw new Error(`Reassembled archive SHA-256 mismatch: expected ${expectedFullSha256}, got ${actualFull}`);
+    }
+  }
+  return resolvedPaths;
+}
+
+async function writeChunkWithBackpressure(stream, buf) {
+  if (!buf || buf.length === 0) return;
+  if (!stream.write(buf)) {
+    await once(stream, "drain");
+  }
+}
+
+/**
+ * Streaming TAR + Gzip + Direct-to-Part Chunk Writer.
+ * Never buffers full files or full archives in memory — handles 4 GiB / 20 GiB+ files in < 4 MB RAM!
  */
 async function stagePackedEntry(entry, uploadDir, { maxPackBytes = DEFAULT_MAX_PACK_BYTES, backend = null, remoteBundlesSubpath = "", level = 3 } = {}) {
-  const fileItems = entry.files.map((f) => ({
-    relPath: f.relPath,
-    data: fs.readFileSync(f.fullPath),
-    mtimeSec: f.mtimeSec,
-  }));
-  const gz = createTarGzBuffer(fileItems, { level });
-  const split = splitBufferIntoParts(gz, entry.archiveFile, maxPackBytes);
-  let skippedParts = 0;
+  fs.mkdirSync(uploadDir, { recursive: true });
+  const cap = Math.max(1024, Math.floor(Number(maxPackBytes) || DEFAULT_MAX_PACK_BYTES));
+  const stem = entry.archiveFile.replace(/\.tar\.gz$/i, "").replace(/\.gz$/i, "");
+  const tmpPrefix = path.join(uploadDir, `.t3part-${crypto.randomBytes(4).toString("hex")}`);
+
+  const gzip = zlib.createGzip({ level });
+  const fullHash = crypto.createHash("sha256");
+  let totalBytes = 0;
+
+  // Rolling chunk writer state (writes strictly <= cap bytes per temp part file)
+  const completedParts = []; // { index, tmpPath, sizeBytes, sha256 }
+  let curIndex = 0;
+  let curBytes = 0;
+  let curHash = null;
+  let curWs = null;
+  let curTmpPath = "";
+
+  const openNextPart = () => {
+    curIndex += 1;
+    curBytes = 0;
+    curHash = crypto.createHash("sha256");
+    curTmpPath = `${tmpPrefix}-${curIndex}.tmp`;
+    curWs = fs.createWriteStream(curTmpPath);
+  };
+
+  const closeCurrentPart = async () => {
+    if (!curWs) return;
+    const ws = curWs;
+    curWs = null;
+    await new Promise((resolve, reject) => {
+      ws.once("error", reject);
+      ws.once("finish", resolve);
+      ws.end();
+    });
+    completedParts.push({
+      index: curIndex,
+      tmpPath: curTmpPath,
+      sizeBytes: curBytes,
+      sha256: curHash.digest("hex").toUpperCase(),
+    });
+  };
+
+  // Consumer coroutine reading compressed bytes from gzip and writing rolling <= cap parts
+  const consumePromise = (async () => {
+    for await (const chunk of gzip) {
+      let offset = 0;
+      while (offset < chunk.length) {
+        if (!curWs) openNextPart();
+        const room = cap - curBytes;
+        const take = Math.min(room, chunk.length - offset);
+        const slice = chunk.subarray(offset, offset + take);
+        fullHash.update(slice);
+        curHash.update(slice);
+        await writeChunkWithBackpressure(curWs, slice);
+        curBytes += take;
+        totalBytes += take;
+        offset += take;
+        if (curBytes >= cap) {
+          await closeCurrentPart();
+        }
+      }
+    }
+    await closeCurrentPart();
+  })();
+
+  // Producer: stream every file's TAR headers + body directly into gzip
+  const producePromise = (async () => {
+    try {
+      for (let i = 0; i < entry.files.length; i++) {
+        const f = entry.files[i];
+        const rel = String(f.relPath).replace(/\\/g, "/");
+        const st = fs.statSync(f.fullPath);
+        const size = st.size;
+        const mtimeSec = Math.max(0, Math.floor(Number(f.mtimeSec) || Math.floor(st.mtimeMs / 1000)));
+
+        const nameBytes = Buffer.byteLength(rel, "utf8");
+        const needsPax = nameBytes > 99 || /[^\x20-\x7e]/.test(rel) || size > 0o77777777777;
+        if (needsPax) {
+          const paxParts = [makePaxRecord("path", rel)];
+          if (size > 0o77777777777) paxParts.push(makePaxRecord("size", String(size)));
+          paxParts.push(makePaxRecord("mtime", String(mtimeSec)));
+          const paxPayload = Buffer.concat(paxParts);
+          const paxHdr = createTarHeader({
+            name: `PaxHeaders.0/entry_${i}`,
+            size: paxPayload.length,
+            mtimeSec,
+            typeflag: "x",
+            mode: 0o644,
+          });
+          await writeChunkWithBackpressure(gzip, paxHdr);
+          await writeChunkWithBackpressure(gzip, paxPayload);
+          const pPad = padTo512(paxPayload.length);
+          if (pPad > 0) await writeChunkWithBackpressure(gzip, Buffer.alloc(pPad, 0));
+        }
+
+        const safeShortName = needsPax ? `entry_${i}` : rel;
+        const hdr = createTarHeader({
+          name: safeShortName,
+          size: size > 0o77777777777 ? 0 : size,
+          mtimeSec,
+          typeflag: "0",
+          mode: 0o644,
+        });
+        await writeChunkWithBackpressure(gzip, hdr);
+
+        let written = 0;
+        if (size > 0) {
+          const rs = fs.createReadStream(f.fullPath, { highWaterMark: 1024 * 1024 });
+          for await (const chunk of rs) {
+            if (written >= size) break;
+            const remain = size - written;
+            const piece = chunk.length > remain ? chunk.subarray(0, remain) : chunk;
+            await writeChunkWithBackpressure(gzip, piece);
+            written += piece.length;
+          }
+          // Safety pad if file shrank mid-read so TAR byte offsets stay valid
+          if (written < size) {
+            let need = size - written;
+            const zeros = Buffer.alloc(Math.min(65536, need), 0);
+            while (need > 0) {
+              const step = Math.min(zeros.length, need);
+              await writeChunkWithBackpressure(gzip, zeros.subarray(0, step));
+              need -= step;
+            }
+          }
+        }
+        const dPad = padTo512(size);
+        if (dPad > 0) await writeChunkWithBackpressure(gzip, Buffer.alloc(dPad, 0));
+      }
+
+      // Two 512-byte zero blocks mark end-of-archive
+      await writeChunkWithBackpressure(gzip, Buffer.alloc(1024, 0));
+      gzip.end();
+    } catch (err) {
+      gzip.destroy(err);
+      throw err;
+    }
+  })();
+
+  try {
+    await Promise.all([producePromise, consumePromise]);
+  } catch (err) {
+    // Cleanup any partial temp files on error
+    for (const p of completedParts) {
+      try { if (fs.existsSync(p.tmpPath)) fs.rmSync(p.tmpPath, { force: true }); } catch {}
+    }
+    try { if (curWs) curWs.destroy(); } catch {}
+    try { if (curTmpPath && fs.existsSync(curTmpPath)) fs.rmSync(curTmpPath, { force: true }); } catch {}
+    throw err;
+  }
+
+  const fullSha256 = fullHash.digest("hex").toUpperCase();
+  const chunked = completedParts.length > 1;
+  const partsMeta = [];
   let stagedParts = 0;
-  for (const part of split.parts) {
-    // Resumable part skip for content-addressed chunks
-    if (split.chunked && backend && remoteBundlesSubpath) {
+  let skippedParts = 0;
+
+  for (const p of completedParts) {
+    const filename = chunked
+      ? `${stem}.p${String(p.index).padStart(3, "0")}_${p.sha256.slice(0, 8).toLowerCase()}.part`
+      : entry.archiveFile;
+    partsMeta.push({ index: p.index, filename, sizeBytes: p.sizeBytes, sha256: p.sha256 });
+
+    if (chunked && backend && remoteBundlesSubpath) {
       try {
-        if (await backend.pathExists(`${remoteBundlesSubpath}/${part.filename}`)) {
+        if (await backend.pathExists(`${remoteBundlesSubpath}/${filename}`)) {
+          fs.rmSync(p.tmpPath, { force: true });
           skippedParts += 1;
           continue;
         }
       } catch {}
     }
-    fs.writeFileSync(path.join(uploadDir, part.filename), part.data);
+    const finalPath = path.join(uploadDir, filename);
+    if (fs.existsSync(finalPath)) fs.rmSync(finalPath, { force: true });
+    fs.renameSync(p.tmpPath, finalPath);
     stagedParts += 1;
   }
+
   return {
-    archiveBytes: split.totalBytes,
-    fullSha256: split.fullSha256,
-    chunked: split.chunked,
-    partsMeta: split.parts.map((p) => ({ index: p.index, filename: p.filename, sizeBytes: p.sizeBytes, sha256: p.sha256 })),
+    archiveBytes: totalBytes,
+    fullSha256,
+    chunked,
+    partsMeta,
     stagedParts,
     skippedParts,
   };
+}
+
+/**
+ * Streaming verified extract OR file-level newer-mtime merge from downloaded single/chunked archive parts.
+ * Zero 2 GiB Buffer limit — extracts/merges multi-GB files with < 4 MB RAM!
+ */
+async function extractOrMergeEntryStreaming(downloadDir, cEntry, targetDir, { mergeMode = false } = {}) {
+  const partSpecs = (Array.isArray(cEntry.parts) && cEntry.parts.length > 0)
+    ? cEntry.parts
+    : [{ filename: cEntry.archiveFile, sha256: cEntry.archiveSha256 || "" }];
+
+  // Step 1: Stream-verify every chunk's SHA-256 and full SHA-256 BEFORE touching targetDir
+  const partPaths = await verifyPartsStreaming(downloadDir, partSpecs, cEntry.archiveSha256 || "");
+
+  const rootResolved = path.resolve(targetDir);
+  fs.mkdirSync(rootResolved, { recursive: true });
+
+  const gunzip = zlib.createGunzip();
+
+  // Producer: pipe verified part files sequentially into gunzip
+  const feedPromise = (async () => {
+    try {
+      for (const pPath of partPaths) {
+        const rs = fs.createReadStream(pPath, { highWaterMark: 1024 * 1024 });
+        for await (const chunk of rs) {
+          await writeChunkWithBackpressure(gunzip, chunk);
+        }
+      }
+      gunzip.end();
+    } catch (err) {
+      gunzip.destroy(err);
+      throw err;
+    }
+  })();
+
+  // Consumer: streaming TAR state machine
+  let addedFromCloud = 0;
+  let updatedFromCloud = 0;
+  let keptLocal = 0;
+  let fileCount = 0;
+
+  let state = "HEADER"; // HEADER | PAX | GNU_LONG | FILE_DATA | SKIP_DATA | PAD | DONE
+  let buf = Buffer.alloc(0);
+  let remaining = 0;
+  let padAfter = 0;
+  let pendingPax = null;
+  let pendingGnuLong = null;
+  let metaChunks = [];
+  let curOutWs = null;
+  let curDestPath = "";
+  let curMtimeSec = 0;
+
+  const closeCurFile = async () => {
+    if (!curOutWs) return;
+    const ws = curOutWs;
+    const dst = curDestPath;
+    const mt = curMtimeSec;
+    curOutWs = null;
+    curDestPath = "";
+    await new Promise((resolve, reject) => {
+      ws.once("error", reject);
+      ws.once("finish", resolve);
+      ws.end();
+    });
+    try { fs.utimesSync(dst, mt, mt); } catch {}
+  };
+
+  const consumePromise = (async () => {
+    try {
+      for await (const chunk of gunzip) {
+        if (state === "DONE") continue;
+        buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+
+        while (state !== "DONE") {
+          if (state === "HEADER") {
+            if (buf.length < 512) break;
+            const hdr = buf.subarray(0, 512);
+            buf = buf.subarray(512);
+
+            let allZero = true;
+            for (let i = 0; i < 512; i++) {
+              if (hdr[i] !== 0) { allZero = false; break; }
+            }
+            if (allZero) {
+              state = "DONE";
+              break;
+            }
+
+            const expectedSum = readTarOctal(hdr, 148, 8);
+            let actualSum = 0;
+            for (let i = 0; i < 512; i++) {
+              actualSum += (i >= 148 && i < 156) ? 0x20 : hdr[i];
+            }
+            if (expectedSum !== actualSum) {
+              throw new Error(`Corrupt tar header checksum (expected ${expectedSum}, got ${actualSum})`);
+            }
+
+            const typeflag = String.fromCharCode(hdr[156] || 0x30);
+            let size = readTarOctal(hdr, 124, 12);
+            let mtimeSec = readTarOctal(hdr, 136, 12);
+            const nameField = readTarString(hdr, 0, 100);
+            const prefixField = readTarString(hdr, 345, 155);
+            let entryName = prefixField ? `${prefixField}/${nameField}` : nameField;
+
+            if (pendingPax) {
+              if (typeof pendingPax.path === "string" && pendingPax.path) entryName = pendingPax.path;
+              if (pendingPax.size != null && Number.isFinite(Number(pendingPax.size))) size = Number(pendingPax.size);
+              if (pendingPax.mtime != null && Number.isFinite(Number(pendingPax.mtime))) mtimeSec = Math.floor(Number(pendingPax.mtime));
+            }
+            if (pendingGnuLong) {
+              entryName = pendingGnuLong;
+            }
+
+            padAfter = padTo512(size);
+            remaining = size;
+
+            if (typeflag === "x") {
+              metaChunks = [];
+              state = remaining > 0 ? "PAX" : "HEADER";
+              continue;
+            }
+            if (typeflag === "L") {
+              metaChunks = [];
+              state = remaining > 0 ? "GNU_LONG" : "HEADER";
+              continue;
+            }
+
+            pendingPax = null;
+            pendingGnuLong = null;
+
+            if (typeflag === "0" || typeflag === "\0") {
+              const safeRel = validateSafeRelPath(entryName);
+              const destPath = path.resolve(rootResolved, ...safeRel.split("/"));
+              if (destPath !== rootResolved && !destPath.startsWith(rootResolved + path.sep)) {
+                throw new Error(`Blocked path traversal outside target dir: ${entryName}`);
+              }
+
+              let localStat = null;
+              try { localStat = fs.lstatSync(destPath); } catch {}
+              const isSymlink = !!(localStat && localStat.isSymbolicLink());
+
+              let shouldWrite = !isSymlink;
+              if (shouldWrite && mergeMode) {
+                if (localStat && localStat.isFile()) {
+                  const localMtimeSec = Math.max(0, Math.floor(localStat.mtimeMs / 1000));
+                  if (mtimeSec > localMtimeSec) {
+                    updatedFromCloud += 1;
+                  } else {
+                    shouldWrite = false;
+                    keptLocal += 1;
+                  }
+                } else {
+                  addedFromCloud += 1;
+                }
+              } else if (isSymlink && mergeMode) {
+                keptLocal += 1;
+              }
+
+              if (shouldWrite) {
+                fs.mkdirSync(path.dirname(destPath), { recursive: true });
+                curDestPath = destPath;
+                curMtimeSec = Math.max(0, Math.floor(mtimeSec));
+                fileCount += 1;
+                if (remaining === 0) {
+                  fs.writeFileSync(destPath, Buffer.alloc(0));
+                  try { fs.utimesSync(destPath, curMtimeSec, curMtimeSec); } catch {}
+                  state = "HEADER";
+                } else {
+                  curOutWs = fs.createWriteStream(destPath);
+                  state = "FILE_DATA";
+                }
+              } else {
+                state = remaining > 0 ? "SKIP_DATA" : (padAfter > 0 ? "PAD" : "HEADER");
+              }
+            } else {
+              state = remaining > 0 ? "SKIP_DATA" : (padAfter > 0 ? "PAD" : "HEADER");
+            }
+            continue;
+          }
+
+          if (state === "PAX" || state === "GNU_LONG") {
+            if (buf.length === 0) break;
+            const take = Math.min(buf.length, remaining);
+            metaChunks.push(buf.subarray(0, take));
+            buf = buf.subarray(take);
+            remaining -= take;
+            if (remaining === 0) {
+              const payload = Buffer.concat(metaChunks);
+              if (state === "PAX") pendingPax = parsePaxRecords(payload);
+              else pendingGnuLong = payload.toString("utf8").replace(/\0+$/, "");
+              metaChunks = [];
+              state = padAfter > 0 ? "PAD" : "HEADER";
+            }
+            continue;
+          }
+
+          if (state === "FILE_DATA") {
+            if (buf.length === 0) break;
+            const take = Math.min(buf.length, remaining);
+            const slice = buf.subarray(0, take);
+            buf = buf.subarray(take);
+            await writeChunkWithBackpressure(curOutWs, slice);
+            remaining -= take;
+            if (remaining === 0) {
+              await closeCurFile();
+              state = padAfter > 0 ? "PAD" : "HEADER";
+            }
+            continue;
+          }
+
+          if (state === "SKIP_DATA") {
+            if (buf.length === 0) break;
+            const take = Math.min(buf.length, remaining);
+            buf = buf.subarray(take);
+            remaining -= take;
+            if (remaining === 0) {
+              state = padAfter > 0 ? "PAD" : "HEADER";
+            }
+            continue;
+          }
+
+          if (state === "PAD") {
+            if (buf.length === 0) break;
+            const take = Math.min(buf.length, padAfter);
+            buf = buf.subarray(take);
+            padAfter -= take;
+            if (padAfter === 0) {
+              state = "HEADER";
+            }
+            continue;
+          }
+        }
+      }
+      await closeCurFile();
+    } catch (err) {
+      try { if (curOutWs) curOutWs.destroy(); } catch {}
+      throw err;
+    }
+  })();
+
+  await Promise.all([feedPromise, consumePromise]);
+  return { fileCount, addedFromCloud, updatedFromCloud, keptLocal };
 }
 
 /**
@@ -1039,9 +1492,8 @@ export async function syncScratchBundles({
         runRcloneAsync,
       });
       for (const [, cEntry] of toDownload) {
-        const dstArchive = materializeEntryArchivePath(downloadDir, cEntry, bundleStage);
         const targetDir = resolveSafeEntryTargetDir(scratchDir, cEntry);
-        extractArchiveToDir(dstArchive, targetDir);
+        await extractOrMergeEntryStreaming(downloadDir, cEntry, targetDir, { mergeMode: false });
       }
       log(`  ✅ 已校验并解压还原 ${toDownload.length} 个 Scratch 目录（本机 node_modules/.git 与未勾选目录均保持不动）。`, "ok");
     } else {
@@ -1113,17 +1565,15 @@ export async function syncScratchBundles({
       }
 
       if (!lEntry && cEntry) {
-        const dstArchive = materializeEntryArchivePath(downloadDir, cEntry, bundleStage);
         const targetDir = resolveSafeEntryTargetDir(scratchDir, cEntry);
-        extractArchiveToDir(dstArchive, targetDir);
+        await extractOrMergeEntryStreaming(downloadDir, cEntry, targetDir, { mergeMode: false });
         mergedManifestEntries[key] = cEntry;
         downloaded += 1;
         continue;
       }
 
-      const dstArchive = materializeEntryArchivePath(downloadDir, cEntry, bundleStage);
       const targetDir = resolveSafeEntryTargetDir(scratchDir, cEntry);
-      const mRes = mergeDirWithArchive(targetDir, dstArchive);
+      const mRes = await extractOrMergeEntryStreaming(downloadDir, cEntry, targetDir, { mergeMode: true });
       log(`  🔀 合并 Scratch [${key}]: +${mRes.addedFromCloud} 远端新增, ~${mRes.updatedFromCloud} 远端较新, ${mRes.keptLocal} 保留本机`, "info");
 
       const refreshed = scanScratchEntries(scratchDir, scratchConfig).get(key);
@@ -1469,8 +1919,7 @@ export async function syncBundledDir({
         await backend.copyDirFromRemote(remoteBundleSubpath, downloadDir, { filter: { includeFiles: allRemoteFiles }, verbose: true });
       }
       for (const cEntry of toDownload) {
-        const assembled = materializeEntryArchivePath(downloadDir, cEntry, workDir);
-        extractArchiveToDir(assembled, localDir);
+        await extractOrMergeEntryStreaming(downloadDir, cEntry, localDir, { mergeMode: false });
       }
       log(`  ✅ [${tag}] 已通过 SHA-256 校验并解压还原 ${toDownload.length} 个分区包。`, "ok");
     } else {
@@ -1533,8 +1982,7 @@ export async function syncBundledDir({
         continue;
       }
       if (!lEntry && cEntry) {
-        const assembled = materializeEntryArchivePath(downloadDir, cEntry, workDir);
-        extractArchiveToDir(assembled, localDir);
+        await extractOrMergeEntryStreaming(downloadDir, cEntry, localDir, { mergeMode: false });
         mergedManifestEntries[key] = cEntry;
         downloaded += 1;
         continue;
@@ -1548,8 +1996,7 @@ export async function syncBundledDir({
         continue;
       }
 
-      const assembled = materializeEntryArchivePath(downloadDir, cEntry, workDir);
-      mergeDirWithArchive(localDir, assembled);
+      await extractOrMergeEntryStreaming(downloadDir, cEntry, localDir, { mergeMode: true });
       mergedKeys.add(key);
       merged += 1;
     }
