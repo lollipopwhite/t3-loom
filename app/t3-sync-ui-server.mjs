@@ -3277,9 +3277,20 @@ const SKILL_EXCLUDES = [
   "**/*.tmp",
 ];
 
+const UNIFIABLE_SKILL_IDS = new Set([
+  "gemini-config-skills",
+  "claude-skills",
+  "codex-skills",
+  "kiro-skills",
+]);
+
+const SKILLS_LINKS_META_NAME = "__skills-links.json";
+
 export function getSkillSyncSources(homeDir = USER_PROFILE, userdataDir = T3_USERDATA) {
   return {
     dirs: [
+      // Master cross-agent skills folder FIRST so canonical realpath deduplication prefers it
+      { id: "agents-skills", label: "~/.agents/skills", local: path.join(homeDir, ".agents", "skills"), isSkillRoot: true, isMasterSkillRoot: true },
       { id: "gemini-config-skills", label: "~/.gemini/config/skills", local: path.join(homeDir, ".gemini", "config", "skills"), isSkillRoot: true },
       { id: "gemini-config-plugins", label: "~/.gemini/config/plugins", local: path.join(homeDir, ".gemini", "config", "plugins"), isSkillRoot: true },
       { id: "gemini-config-rules", label: "~/.gemini/config/rules", local: path.join(homeDir, ".gemini", "config", "rules") },
@@ -3288,7 +3299,6 @@ export function getSkillSyncSources(homeDir = USER_PROFILE, userdataDir = T3_USE
       { id: "gemini-antigravity-skills", label: "~/.gemini/antigravity/skills", local: path.join(homeDir, ".gemini", "antigravity", "skills"), isSkillRoot: true },
       { id: "gemini-antigravity-workflows", label: "~/.gemini/antigravity/global_workflows", local: path.join(homeDir, ".gemini", "antigravity", "global_workflows") },
       { id: "gemini-antigravity-rules", label: "~/.gemini/antigravity/rules", local: path.join(homeDir, ".gemini", "antigravity", "rules") },
-      { id: "agents-skills", label: "~/.agents/skills", local: path.join(homeDir, ".agents", "skills"), isSkillRoot: true },
       { id: "agents-rules", label: "~/.agents/rules", local: path.join(homeDir, ".agents", "rules") },
       { id: "claude-skills", label: "~/.claude/skills", local: path.join(homeDir, ".claude", "skills"), isSkillRoot: true },
       { id: "claude-commands", label: "~/.claude/commands", local: path.join(homeDir, ".claude", "commands") },
@@ -3296,6 +3306,7 @@ export function getSkillSyncSources(homeDir = USER_PROFILE, userdataDir = T3_USE
       { id: "codex-skills", label: "~/.codex/skills", local: path.join(homeDir, ".codex", "skills"), isSkillRoot: true },
       { id: "cursor-skills", label: "~/.cursor/skills", local: path.join(homeDir, ".cursor", "skills"), isSkillRoot: true },
       { id: "cursor-rules", label: "~/.cursor/rules", local: path.join(homeDir, ".cursor", "rules") },
+      { id: "kiro-skills", label: "~/.kiro/skills", local: path.join(homeDir, ".kiro", "skills"), isSkillRoot: true },
       { id: "kiro-powers", label: "~/.kiro/powers", local: path.join(homeDir, ".kiro", "powers"), isSkillRoot: true },
       { id: "t3-themes", label: "~/.t3/userdata/themes", local: path.join(userdataDir, "themes") },
     ],
@@ -3311,6 +3322,86 @@ export function getSkillSyncSources(homeDir = USER_PROFILE, userdataDir = T3_USE
       { id: "codex-AGENTS.md", label: "~/.codex/AGENTS.md", local: path.join(homeDir, ".codex", "AGENTS.md") },
     ],
   };
+}
+
+function resolveCanonicalPath(p) {
+  try {
+    const rp = fs.realpathSync.native ? fs.realpathSync.native(p) : fs.realpathSync(p);
+    return process.platform === "win32" ? path.resolve(rp).toLowerCase() : path.resolve(rp);
+  } catch {
+    return null;
+  }
+}
+
+function isDirLinkOrJunction(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function detectLocalSkillJunctions(sources) {
+  const master = sources.dirs.find((d) => d.id === "agents-skills");
+  const masterReal = master ? resolveCanonicalPath(master.local) : null;
+  if (!masterReal) return [];
+  const linkedIds = [];
+  for (const d of sources.dirs) {
+    if (!UNIFIABLE_SKILL_IDS.has(d.id)) continue;
+    if (!isDirLinkOrJunction(d.local)) continue;
+    const real = resolveCanonicalPath(d.local);
+    if (real && real === masterReal) linkedIds.push(d.id);
+  }
+  return linkedIds;
+}
+
+export function ensureUnifiedSkillJunctions(sources, requestedIds = [...UNIFIABLE_SKILL_IDS], { log = logInfo } = {}) {
+  const master = sources.dirs.find((d) => d.id === "agents-skills");
+  if (!master) return { createdLinks: [], migratedFiles: 0 };
+  fs.mkdirSync(master.local, { recursive: true });
+  const masterReal = resolveCanonicalPath(master.local);
+
+  const safeIds = requestedIds.filter((id) => UNIFIABLE_SKILL_IDS.has(id));
+  const createdLinks = [];
+  let migratedFiles = 0;
+
+  for (const id of safeIds) {
+    const dirSrc = sources.dirs.find((d) => d.id === id);
+    if (!dirSrc) continue;
+    const linkPath = dirSrc.local;
+    const alreadyLink = isDirLinkOrJunction(linkPath);
+    const curReal = resolveCanonicalPath(linkPath);
+
+    // Already linked to ~/.agents/skills
+    if (alreadyLink && curReal && curReal === masterReal) continue;
+
+    try {
+      if (alreadyLink) {
+        // Broken or differently-targeted link: remove link only (never touches link target!)
+        fs.unlinkSync(linkPath);
+      } else if (fs.existsSync(linkPath)) {
+        const st = fs.lstatSync(linkPath);
+        if (st.isDirectory()) {
+          // Zero-loss migration: merge every existing file into master ~/.agents/skills before replacing with junction
+          const moved = applyStagedDirToLocal(linkPath, master.local, { overwriteOlderOnly: true });
+          migratedFiles += moved;
+          fs.rmSync(linkPath, { recursive: true, force: true });
+        } else {
+          continue;
+        }
+      }
+      fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+      fs.symlinkSync(master.local, linkPath, process.platform === "win32" ? "junction" : "dir");
+      createdLinks.push(dirSrc.label);
+    } catch (err) {
+      log(`  ⚠️ 无法为 ${dirSrc.label} 创建统一链接：${err.message || err}`, "warn");
+    }
+  }
+
+  if (createdLinks.length > 0) {
+    log(`  🔗 已自动统一链接到 ~/.agents/skills：${createdLinks.join(", ")}${migratedFiles > 0 ? `（安全迁移 ${migratedFiles} 个已有文件，零丢失）` : ""}`, "ok");
+  }
+  return { createdLinks, migratedFiles };
 }
 
 function skillFilterSpec() {
@@ -3405,9 +3496,19 @@ export async function syncSkillsBundle({
   const stageSkillsRoot = path.join(stageDir, `skills-tree-${crypto.randomBytes(3).toString("hex")}`);
   fs.mkdirSync(stageSkillsRoot, { recursive: true });
 
+  const localLinkedIds = detectLocalSkillJunctions(sources);
+  const seenRealPaths = new Set();
   let stagedLocalFiles = 0;
+  let dedupedJunctionCount = 0;
+
   for (const dirSrc of sources.dirs) {
     if (!fs.existsSync(dirSrc.local)) continue;
+    const real = resolveCanonicalPath(dirSrc.local);
+    if (real && seenRealPaths.has(real)) {
+      dedupedJunctionCount++;
+      continue;
+    }
+    if (real) seenRealPaths.add(real);
     const dst = path.join(stageSkillsRoot, dirSrc.id);
     const r = stageFilteredDir(dirSrc.local, dst, filter);
     stagedLocalFiles += r.fileCount;
@@ -3415,24 +3516,42 @@ export async function syncSkillsBundle({
       fs.rmSync(dst, { recursive: true, force: true });
     }
   }
+
   const globalFilesStage = path.join(stageSkillsRoot, "global-files");
-  let globalFileCount = 0;
   for (const fileSrc of sources.files) {
     if (!fs.existsSync(fileSrc.local)) continue;
     try {
       const st = fs.statSync(fileSrc.local);
       if (!st.isFile()) continue;
       copyFilePreservingMtime(fileSrc.local, path.join(globalFilesStage, fileSrc.id));
-      globalFileCount++;
       stagedLocalFiles++;
     } catch {}
+  }
+
+  // Record unified junction metadata (deterministic mtime so unchanged pushes upload 0 bytes)
+  const writeLinksMeta = (linkedIds) => {
+    if (!linkedIds || linkedIds.length === 0) return;
+    fs.mkdirSync(globalFilesStage, { recursive: true });
+    const metaPath = path.join(globalFilesStage, SKILLS_LINKS_META_NAME);
+    const payload = JSON.stringify({ version: 1, unifyToAgentsSkills: true, linkedIds: [...new Set(linkedIds)].sort() }, null, 2) + "\n";
+    fs.writeFileSync(metaPath, payload, "utf8");
+    const fixedTime = new Date("2026-01-01T00:00:00Z");
+    try { fs.utimesSync(metaPath, fixedTime, fixedTime); } catch {}
+  };
+
+  if (localLinkedIds.length > 0 && cfg.unifySkillsJunctions !== false) {
+    writeLinksMeta(localLinkedIds);
+  }
+
+  if (dedupedJunctionCount > 0) {
+    log(`  🔗 检测到 ${dedupedJunctionCount} 个共享软链接目录（已自动物理路径去重，绝不重复打包）。`, "info");
   }
 
   const maxPackBytes = getMaxPackBytes(cfg);
   if (mode === "push") {
     if (stagedLocalFiles === 0) {
       log("  ℹ️ 本机暂未发现自定义全局 Skills / Rules / Plugins。", "info");
-      return { stagedLocalFiles: 0, appliedFiles: 0 };
+      return { stagedLocalFiles: 0, appliedFiles: 0, dedupedJunctionCount, createdLinks: [] };
     }
     const res = await syncBundledDir({
       mode: "push",
@@ -3446,7 +3565,7 @@ export async function syncSkillsBundle({
       label: "Global Skills",
       log,
     });
-    return { ...res, stagedLocalFiles, appliedFiles: 0 };
+    return { ...res, stagedLocalFiles, appliedFiles: 0, dedupedJunctionCount, createdLinks: [] };
   }
 
   const res = await syncBundledDir({
@@ -3478,16 +3597,42 @@ export async function syncSkillsBundle({
         log,
       });
     }
-    return { ...res, stagedLocalFiles, appliedFiles: 0 };
+    return { ...res, stagedLocalFiles, appliedFiles: 0, dedupedJunctionCount, createdLinks: [] };
   }
 
+  // Check if remote or local requests unified ~/.agents/skills directory junctions
+  let remoteLinksMeta = null;
+  const stagedLinksMetaPath = path.join(globalFilesStage, SKILLS_LINKS_META_NAME);
+  if (fs.existsSync(stagedLinksMetaPath)) {
+    try { remoteLinksMeta = JSON.parse(fs.readFileSync(stagedLinksMetaPath, "utf8")); } catch {}
+  }
+
+  let createdLinks = [];
+  let migratedFiles = 0;
+  const shouldUnify =
+    cfg.unifySkillsJunctions !== false &&
+    ((remoteLinksMeta && remoteLinksMeta.unifyToAgentsSkills) || localLinkedIds.length > 0);
+  if (shouldUnify) {
+    const requestedIds = Array.isArray(remoteLinksMeta?.linkedIds) && remoteLinksMeta.linkedIds.length > 0
+      ? [...new Set([...remoteLinksMeta.linkedIds, ...localLinkedIds])]
+      : (localLinkedIds.length > 0 ? localLinkedIds : [...UNIFIABLE_SKILL_IDS]);
+    const uRes = ensureUnifiedSkillJunctions(sources, requestedIds, { log });
+    createdLinks = uRes.createdLinks;
+    migratedFiles = uRes.migratedFiles;
+  }
+
+  // Apply staged directories back to local with canonical-path anti-overwrite protection:
+  // if multiple legacy bundles target the same junction realpath, newer mtime ALWAYS wins!
   let appliedFiles = 0;
-  const overwriteOlderOnly = mode === "merge";
+  const appliedRealPaths = new Set();
   for (const dirSrc of sources.dirs) {
     const stagedSub = path.join(stageSkillsRoot, dirSrc.id);
-    if (fs.existsSync(stagedSub)) {
-      appliedFiles += applyStagedDirToLocal(stagedSub, dirSrc.local, { overwriteOlderOnly });
-    }
+    if (!fs.existsSync(stagedSub)) continue;
+    const preReal = resolveCanonicalPath(dirSrc.local) || path.resolve(dirSrc.local).toLowerCase();
+    const overwriteOlderOnly = mode === "merge" || appliedRealPaths.has(preReal);
+    appliedFiles += applyStagedDirToLocal(stagedSub, dirSrc.local, { overwriteOlderOnly });
+    const postReal = resolveCanonicalPath(dirSrc.local) || preReal;
+    appliedRealPaths.add(postReal);
   }
   for (const fileSrc of sources.files) {
     const stagedFile = path.join(globalFilesStage, fileSrc.id);
@@ -3497,7 +3642,7 @@ export async function syncSkillsBundle({
     if (fs.existsSync(fileSrc.local)) {
       const dstSt = fs.statSync(fileSrc.local);
       const dstMsec = Math.floor(dstSt.mtimeMs / 1000);
-      if (overwriteOlderOnly) {
+      if (mode === "merge") {
         if (dstMsec >= srcMsec) continue;
       } else {
         if (dstSt.size === srcSt.size && dstMsec === srcMsec) continue;
@@ -3507,10 +3652,37 @@ export async function syncSkillsBundle({
     appliedFiles++;
   }
 
+  // If MERGE unified previously-separate real folders into ~/.agents/skills, push the unified master back to remote!
+  if (mode === "merge" && migratedFiles > 0) {
+    const master = sources.dirs.find((d) => d.id === "agents-skills");
+    if (master && fs.existsSync(master.local)) {
+      for (const linkedId of UNIFIABLE_SKILL_IDS) {
+        const dupSub = path.join(stageSkillsRoot, linkedId);
+        if (fs.existsSync(dupSub)) fs.rmSync(dupSub, { recursive: true, force: true });
+      }
+      const masterStage = path.join(stageSkillsRoot, "agents-skills");
+      fs.rmSync(masterStage, { recursive: true, force: true });
+      stageFilteredDir(master.local, masterStage, filter);
+      writeLinksMeta(detectLocalSkillJunctions(sources));
+      await syncBundledDir({
+        mode: "push",
+        localDir: stageSkillsRoot,
+        remoteBundleSubpath: "skills-bundles",
+        backend,
+        strategy: "per-folder",
+        maxPackBytes,
+        sinceMs: 0,
+        stageDir,
+        label: "Global Skills (Unified)",
+        log,
+      });
+    }
+  }
+
   if (appliedFiles > 0) {
     log(`  🧩 全局 Skills / Rules / Plugins 已写入本机 ${appliedFiles} 个更新文件。`, "ok");
   }
-  return { ...res, stagedLocalFiles, appliedFiles };
+  return { ...res, stagedLocalFiles, appliedFiles, dedupedJunctionCount, createdLinks, migratedFiles };
 }
 
 export function cleanupObsoleteLegacyFiles(targetDir = __dirname) {
@@ -3669,6 +3841,7 @@ function defaultConfig() {
     syncAttachments: true,
     syncSettings: true,
     syncSkills: true,
+    unifySkillsJunctions: true,
     syncClientUiSettings: false,
     syncScratch: true,
     syncScratchBundle: true,
@@ -3762,6 +3935,7 @@ function loadConfig() {
       if (typeof p.syncAttachments === "boolean") cfg.syncAttachments = p.syncAttachments;
       if (typeof p.syncSettings === "boolean") cfg.syncSettings = p.syncSettings;
       if (typeof p.syncSkills === "boolean") cfg.syncSkills = p.syncSkills;
+      if (typeof p.unifySkillsJunctions === "boolean") cfg.unifySkillsJunctions = p.unifySkillsJunctions;
       if (typeof p.syncClientUiSettings === "boolean") cfg.syncClientUiSettings = p.syncClientUiSettings;
       if (typeof p.syncScratch === "boolean") cfg.syncScratch = p.syncScratch;
       if (typeof p.syncScratchBundle === "boolean") cfg.syncScratchBundle = p.syncScratchBundle;
@@ -5169,13 +5343,18 @@ function buildPartitionsInfo(cfg = loadConfig(), remoteMeta = null) {
   let setBytes = 0;
   for (const f of setFiles) setBytes += fs.statSync(path.join(T3_USERDATA, f)).size;
 
-  // 3b. Global Skills / Rules / Plugins (always full, independent of time window)
+  // 3b. Global Skills / Rules / Plugins (always full, canonical realpath deduplicated!)
   const skillSources = getSkillSyncSources();
   const skFilter = skillFilterSpec();
+  const skSeenReal = new Set();
+  const skLinkedIds = detectLocalSkillJunctions(skillSources);
   let skTotalF = 0, skTotalB = 0;
   const skillNames = [];
   for (const d of skillSources.dirs) {
     if (!fs.existsSync(d.local)) continue;
+    const real = resolveCanonicalPath(d.local);
+    if (real && skSeenReal.has(real)) continue;
+    if (real) skSeenReal.add(real);
     const allM = scanUniversalBundleEntries(d.local, { filter: skFilter, strategy: "per-folder", maxPackBytes, sinceMs: 0 });
     for (const e of allM.values()) { skTotalF += e.fileCount; skTotalB += e.rawBytes; }
     if (d.isSkillRoot) {
@@ -5299,6 +5478,7 @@ function buildPartitionsInfo(cfg = loadConfig(), remoteMeta = null) {
       scopedFiles: skTotalF,
       scopedMB: Number((skTotalB / 1048576).toFixed(2)),
       skillNames: uniqueSkillNames,
+      linkedProviderCount: skLinkedIds.length,
       remoteSyncedAt: (remoteParts.skills && remoteParts.skills.syncedAtLocal) || "",
     },
     {

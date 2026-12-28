@@ -1337,12 +1337,19 @@
           </div>
           <label class="switch"><input type="checkbox" id="cfgSyncSettings" /><span class="slider"></span></label>
         </div>
-        <div class="switch-row" data-tip-title="全局 Skills / Rules / Plugins 同步" data-tip="跨电脑自动同步你在 Antigravity / T3 Code / Claude / Codex / Cursor / Kiro 安装的全部全局技能、插件、规则与指令：\n• ~/.gemini/config/{skills, plugins, rules, hooks, workflows}\n• ~/.gemini/antigravity/{skills, global_workflows, rules} 与 GEMINI.md\n• ~/.agents/{skills, rules}、~/.claude/{skills, commands, agents, CLAUDE.md}\n• ~/.codex/{skills, AGENTS.md}、~/.cursor/{skills, rules}、~/.kiro/powers、~/.t3/userdata/themes\n始终全量增量打包同步（不受时间窗口限制），严格跳过密钥/Token/node_modules/缓存，且无需关闭 T3 Code 即可在分区抽屉单独一键同步！">
+        <div class="switch-row" data-tip-title="全局 Skills / Rules / Plugins 同步" data-tip="跨电脑自动同步你在 Antigravity / T3 Code / Claude / Codex / Cursor / Kiro 安装的全部全局技能、插件、规则与指令：\n• ~/.agents/{skills, rules}、~/.gemini/config/{skills, plugins, rules, hooks, workflows}\n• ~/.gemini/antigravity/{skills, global_workflows, rules} 与 GEMINI.md\n• ~/.claude/{skills, commands, agents, CLAUDE.md}、~/.codex/{skills, AGENTS.md}\n• ~/.cursor/{skills, rules}、~/.kiro/{skills, powers}、~/.t3/userdata/themes\n自动识别 Windows 目录软链接（Junction）物理路径去重，绝不重复打包，且无需关闭 T3 Code 即可在分区抽屉单独一键同步！">
           <div class="switch-info">
             <div class="switch-title">🧩 全局 Skills / Rules / Plugins 同步 <span class="qmark">?</span></div>
-            <div class="switch-desc">同步 ~/.gemini/config/{skills,plugins,rules}、~/.agents/skills、~/.claude/skills 等（始终全量，跳过密钥与缓存）</div>
+            <div class="switch-desc">同步 ~/.agents/skills、~/.gemini/config/{skills,plugins}、~/.claude/skills、~/.kiro/skills 等（自动软链接去重）</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgSyncSkills" /><span class="slider"></span></label>
+        </div>
+        <div class="switch-row" data-tip-title="跨电脑自动统一 Skills 软链接（Junction → ~/.agents/skills）" data-tip="当某台电脑把 Antigravity / Claude / Codex / Kiro 的 skills/ 目录统一链接到主目录 ~/.agents/skills 时：\n• 上传时仅打 1 份包，并记录软链接结构；\n• 在另一台电脑 Pull / Merge 时，自动把已有独立 skills 文件零丢失迁移进 ~/.agents/skills，并为各 Provider 自动建好同样的 Windows Junction（无需管理员权限）；\n• 以后在任意一台电脑修改或新增 Skill，所有 Provider 与双机自动保持完全一致！">
+          <div class="switch-info">
+            <div class="switch-title">🔗 自动同步统一 Skills 软链接结构（~/.agents/skills） <span class="qmark">?</span></div>
+            <div class="switch-desc">检测到统一 Junction 结构时，自动在另一台电脑无损迁移并同步创建相同链接</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgUnifySkillsJunctions" /><span class="slider"></span></label>
         </div>
         <div class="switch-row" data-tip-title="字体大小与窗口缩放（client-settings.json）" data-tip="控制界面字号、代码字号、终端字号、浏览器缩放比例等视觉设置。\n台式机大屏和笔记本小屏的舒适字号通常不同，建议保持关闭让两台电脑各自独立。">
           <div class="switch-info">
@@ -1845,7 +1852,9 @@ const I18N_EXACT_EN = new Map([
   ["🔧 MCP 配置与快捷键", "🔧 MCP Settings & Keybindings"],
   ["同步 MCP 服务定义与快捷键（密钥仍隔离在本机）", "Sync settings.json & keybindings.json (secrets stay local)"],
   ["🧩 全局 Skills / Rules / Plugins 同步", "🧩 Global Skills / Rules / Plugins Sync"],
-  ["同步 ~/.gemini/config/{skills,plugins,rules}、~/.agents/skills、~/.claude/skills 等（始终全量，跳过密钥与缓存）", "Sync ~/.gemini/config/{skills,plugins,rules}, ~/.agents/skills, ~/.claude/skills, etc. (always full, skips secrets & caches)"],
+  ["同步 ~/.agents/skills、~/.gemini/config/{skills,plugins}、~/.claude/skills、~/.kiro/skills 等（自动软链接去重）", "Sync ~/.agents/skills, ~/.gemini/config/{skills,plugins}, ~/.claude/skills, ~/.kiro/skills, etc. (junction-deduped)"],
+  ["🔗 自动同步统一 Skills 软链接结构（~/.agents/skills）", "🔗 Auto-Unify Skills Junctions (~/.agents/skills)"],
+  ["检测到统一 Junction 结构时，自动在另一台电脑无损迁移并同步创建相同链接", "When unified junctions are detected, safely migrate & recreate matching junctions on the other PC"],
   ["🎨 字体大小与窗口缩放", "🎨 Font Size & UI Zoom"],
   ["大屏台式机与小屏笔记本建议关闭，互不覆盖字号", "Recommended OFF when mixing desktop & laptop screens"],
   ["📁 Scratch 工作目录文件（自动过滤依赖与编译缓存）", "📁 Scratch Workspace Files (Auto-Filter Deps & Build Caches)"],
@@ -2281,6 +2290,7 @@ function populateSettingsUI(st) {
   document.getElementById("cfgSyncAttachments").checked = !!p.syncAttachments;
   document.getElementById("cfgSyncSettings").checked = !!p.syncSettings;
   document.getElementById("cfgSyncSkills").checked = p.syncSkills !== false;
+  document.getElementById("cfgUnifySkillsJunctions").checked = p.unifySkillsJunctions !== false;
   document.getElementById("cfgSyncClientUi").checked = !!p.syncClientUiSettings;
   document.getElementById("cfgSyncScratch").checked = !!p.syncScratch;
   document.getElementById("cfgSyncScratchBundle").checked = p.syncScratchBundle !== false;
@@ -2324,6 +2334,7 @@ async function saveAllSettings() {
     syncAttachments: document.getElementById("cfgSyncAttachments").checked,
     syncSettings: document.getElementById("cfgSyncSettings").checked,
     syncSkills: document.getElementById("cfgSyncSkills").checked,
+    unifySkillsJunctions: document.getElementById("cfgUnifySkillsJunctions").checked,
     syncClientUiSettings: document.getElementById("cfgSyncClientUi").checked,
     syncScratch: document.getElementById("cfgSyncScratch").checked,
     syncScratchBundle: document.getElementById("cfgSyncScratchBundle").checked,
@@ -2879,9 +2890,14 @@ function renderPartitionDrawer() {
     let sizeText = scopedDiff
       ? L(`范围内 ${p.scopedFiles} 文件 / ${p.scopedMB} MB（总计 ${p.totalFiles} / ${p.totalMB} MB）`, `In scope: ${p.scopedFiles} files / ${p.scopedMB} MB (total ${p.totalFiles} / ${p.totalMB} MB)`)
       : L(`${p.totalFiles} 文件 / ${p.totalMB} MB`, `${p.totalFiles} files / ${p.totalMB} MB`);
-    if (p.id === "skills" && Array.isArray(p.skillNames) && p.skillNames.length > 0) {
-      const preview = p.skillNames.slice(0, 4).join(", ") + (p.skillNames.length > 4 ? ` (+${p.skillNames.length - 4})` : "");
-      sizeText += ` · ${preview}`;
+    if (p.id === "skills") {
+      if (p.linkedProviderCount > 0) {
+        sizeText += L(` · 🔗 ${p.linkedProviderCount} 软链接已去重`, ` · 🔗 ${p.linkedProviderCount} junctions deduped`);
+      }
+      if (Array.isArray(p.skillNames) && p.skillNames.length > 0) {
+        const preview = p.skillNames.slice(0, 4).join(", ") + (p.skillNames.length > 4 ? ` (+${p.skillNames.length - 4})` : "");
+        sizeText += ` · ${preview}`;
+      }
     }
     const remoteText = remoteAt ? L(` · 远端同步: ${remoteAt}`, ` · Remote: ${remoteAt}`) : "";
     const statusTag = p.alwaysFull

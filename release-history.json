@@ -1,5 +1,19 @@
 [
   {
+    "version": "1.5.1",
+    "releaseDate": "2026-12-29",
+    "changelog": [
+      "原生支持统一 Skills 目录软链接（Windows Junction → ~/.agents/skills）：按物理路径自动去重，不再把同一份 Skill 重复统计和打包 4 份",
+      "跨电脑自动同步统一 Junction 结构（可在设定中开关）：在另一台电脑 Pull / Merge 时，自动把原有独立 skills 目录零丢失迁移至 ~/.agents/skills，并免管理员权限自动为 Antigravity / Claude / Codex / Kiro 建立相同软链接，防旧盖新",
+      "补齐 ~/.kiro/skills 同步支持"
+    ],
+    "changelogEn": [
+      "Native Junction-Aware Skills Sync (~/.agents/skills): deduplicates shared Windows directory junctions by canonical realpath so unified skills are never counted or uploaded 4x",
+      "Cross-PC Auto-Unify Junctions (toggleable in Settings): on Pull / Merge, safely migrates existing standalone skill files into ~/.agents/skills with zero data loss and recreates matching junctions for Antigravity / Claude / Codex / Kiro without admin rights",
+      "Added ~/.kiro/skills to global Skills sync"
+    ]
+  },
+  {
     "version": "1.5.0",
     "releaseDate": "2026-12-29",
     "changelog": [
