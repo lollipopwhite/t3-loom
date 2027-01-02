@@ -3228,6 +3228,7 @@ const T3_USERDATA = path.join(T3_ROOT, "userdata");
 const T3_SCRATCH = path.join(T3_ROOT, "scratch");
 const LOCAL_STATE_FILE = path.join(T3_ROOT, "sync-local-state.json");
 const LOCAL_BACKUP_ROOT = path.join(T3_ROOT, "sync-backups");
+const LOOM_RUNTIME_FILE = path.join(T3_ROOT, "loom-runtime.json");
 const RCLONE_CONF_DIR = path.join(APPDATA, "rclone");
 
 const CONFIG_PS1_PATH = path.join(__dirname, "t3-gdrive-config.ps1");
@@ -4007,35 +4008,52 @@ function detectAgentsInfo(cfg) {
 // System Helpers
 // ---------------------------------------------------------------------------
 
-function findRcloneExe() {
+let cachedRcloneExe = undefined;
+let cachedRcloneAt = 0;
+
+function findRcloneExe({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && cachedRcloneExe !== undefined) {
+    if (cachedRcloneExe && fs.existsSync(cachedRcloneExe)) return cachedRcloneExe;
+    if (cachedRcloneExe === null && now - cachedRcloneAt < 30000) return null;
+  }
+
+  let resolved = null;
   const candidates = [
     path.join(__dirname, "rclone.exe"),
     path.join(__dirname, "bin", "rclone.exe"),
     path.join(LOCAL_APPDATA, "Microsoft", "WinGet", "Links", "rclone.exe"),
   ];
   for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+    if (fs.existsSync(c)) { resolved = c; break; }
   }
 
-  const pkgBase = path.join(LOCAL_APPDATA, "Microsoft", "WinGet", "Packages");
-  if (fs.existsSync(pkgBase)) {
-    try {
-      for (const dir of fs.readdirSync(pkgBase)) {
-        if (!dir.startsWith("Rclone.Rclone")) continue;
-        const full = path.join(pkgBase, dir);
-        for (const sub of fs.readdirSync(full)) {
-          const exe = path.join(full, sub, "rclone.exe");
-          if (fs.existsSync(exe)) return exe;
+  if (!resolved) {
+    const pkgBase = path.join(LOCAL_APPDATA, "Microsoft", "WinGet", "Packages");
+    if (fs.existsSync(pkgBase)) {
+      try {
+        outer: for (const dir of fs.readdirSync(pkgBase)) {
+          if (!dir.startsWith("Rclone.Rclone")) continue;
+          const full = path.join(pkgBase, dir);
+          for (const sub of fs.readdirSync(full)) {
+            const exe = path.join(full, sub, "rclone.exe");
+            if (fs.existsSync(exe)) { resolved = exe; break outer; }
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
   }
 
-  const where = spawnSync("where.exe", ["rclone.exe"], { encoding: "utf8" });
-  if (where.status === 0 && where.stdout.trim()) {
-    return where.stdout.trim().split(/\r?\n/)[0].trim();
+  if (!resolved) {
+    const where = spawnSync("where.exe", ["rclone.exe"], { encoding: "utf8", windowsHide: true });
+    if (where.status === 0 && where.stdout.trim()) {
+      resolved = where.stdout.trim().split(/\r?\n/)[0].trim();
+    }
   }
-  return null;
+
+  cachedRcloneExe = resolved;
+  cachedRcloneAt = now;
+  return resolved;
 }
 
 function buildT3ProcessQueryPs() {
@@ -4159,7 +4177,7 @@ function parseT3ProcessJson(stdout) {
 
 function execPowerShellAsync(psScript, timeoutMs = 10000) {
   return new Promise((resolve) => {
-    const child = spawn("powershell.exe", ["-NoProfile", "-Command", psScript], {
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psScript], {
       windowsHide: true,
     });
     let stdout = "";
@@ -4191,20 +4209,86 @@ function execPowerShellAsync(psScript, timeoutMs = 10000) {
   });
 }
 
+function buildFastT3StatusPs() {
+  return `
+$ErrorActionPreference = 'SilentlyContinue'
+$selfPid = ${process.pid}
+$parentPid = ${process.ppid || 0}
+$procs = @(Get-Process -Name 'T3 Code*','t3-resource-monitor*','agy*')
+if ($procs.Count -eq 0) { '[]'; exit 0 }
+$matched = @()
+$agyIds = @()
+foreach ($p in $procs) {
+  $id = [int]$p.Id
+  if ($id -eq $selfPid -or $id -eq $parentPid) { continue }
+  $pn = [string]$p.ProcessName
+  $isMain = ($pn -like 'T3 Code*')
+  $isMon = ($pn -like 't3-resource-monitor*')
+  if ($isMain -or $isMon) {
+    $matched += [pscustomobject]@{ pid = $id; ppid = 0; name = ($pn + '.exe'); isMain = [bool]$isMain }
+  } elseif ($pn -like 'agy*') {
+    $agyIds += $id
+  }
+}
+if ($agyIds.Count -gt 0) {
+  $filter = ($agyIds | ForEach-Object { "ProcessId=$_" }) -join ' OR '
+  $cimAgy = @(Get-CimInstance Win32_Process -Filter $filter | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine)
+  foreach ($p in $cimAgy) {
+    $exe = [string]$p.ExecutablePath
+    $cmd = [string]$p.CommandLine
+    if (($exe -and ($exe -like '*\\t3code\\*' -or $exe -like '*\\.t3\\*')) -or ($cmd -and ($cmd -like '*\\t3code\\*' -or $cmd -like '*\\.t3\\userdata*' -or $cmd -like '*antigravity-acp*'))) {
+      $matched += [pscustomobject]@{ pid = [int]$p.ProcessId; ppid = [int]$p.ParentProcessId; name = [string]$p.Name; isMain = $false }
+    }
+  }
+}
+if ($matched.Count -gt 0) { ConvertTo-Json -InputObject @($matched) -Compress } else { '[]' }
+`;
+}
+
+let cachedT3Procs = null;
+let cachedT3At = 0;
+let inFlightFastT3 = null;
+
 function getRunningT3Processes() {
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-Command", buildT3ProcessQueryPs()], {
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", buildT3ProcessQueryPs()], {
     encoding: "utf8",
     timeout: 8000,
     windowsHide: true,
   });
   if (r.status !== 0) return [];
-  return parseT3ProcessJson(r.stdout);
+  const list = parseT3ProcessJson(r.stdout);
+  cachedT3Procs = list;
+  cachedT3At = Date.now();
+  return list;
 }
 
-async function getRunningT3ProcessesAsync() {
-  const r = await execPowerShellAsync(buildT3ProcessQueryPs(), 8000);
-  if (r.status !== 0) return [];
-  return parseT3ProcessJson(r.stdout);
+async function getRunningT3ProcessesAsync({ full = false, force = false } = {}) {
+  if (full) {
+    const r = await execPowerShellAsync(buildT3ProcessQueryPs(), 8000);
+    if (r.status !== 0) return [];
+    const list = parseT3ProcessJson(r.stdout);
+    cachedT3Procs = list;
+    cachedT3At = Date.now();
+    return list;
+  }
+  const now = Date.now();
+  if (!force && cachedT3Procs !== null && now - cachedT3At < 1500) {
+    return cachedT3Procs;
+  }
+  if (inFlightFastT3) return inFlightFastT3;
+  inFlightFastT3 = (async () => {
+    try {
+      const r = await execPowerShellAsync(buildFastT3StatusPs(), 6000);
+      if (r.status !== 0) return cachedT3Procs || [];
+      const list = parseT3ProcessJson(r.stdout);
+      cachedT3Procs = list;
+      cachedT3At = Date.now();
+      return list;
+    } finally {
+      inFlightFastT3 = null;
+    }
+  })();
+  return inFlightFastT3;
 }
 
 function sleep(ms) {
@@ -4242,7 +4326,7 @@ foreach ($id in @(${safePids.join(",")})) {
 }
 
 async function stopT3ProcessesAsync({ dryRun = false } = {}) {
-  const initial = await getRunningT3ProcessesAsync();
+  const initial = await getRunningT3ProcessesAsync({ full: true });
   if (dryRun) {
     return { ok: true, dryRun: true, wouldStop: initial };
   }
@@ -4267,7 +4351,7 @@ async function stopT3ProcessesAsync({ dryRun = false } = {}) {
   const phase1Deadline = Date.now() + (sentCount > 0 ? 4000 : 1200);
   while (Date.now() < phase1Deadline) {
     await sleep(300);
-    remaining = await getRunningT3ProcessesAsync();
+    remaining = await getRunningT3ProcessesAsync({ full: true });
     if (remaining.length === 0) break;
   }
 
@@ -4288,7 +4372,7 @@ async function stopT3ProcessesAsync({ dryRun = false } = {}) {
     const phase2Deadline = Date.now() + 1500;
     while (Date.now() < phase2Deadline) {
       await sleep(250);
-      remaining = await getRunningT3ProcessesAsync();
+      remaining = await getRunningT3ProcessesAsync({ full: true });
       if (remaining.length === 0) break;
     }
 
@@ -4558,13 +4642,17 @@ function parseArgMs(prefix, fallback, minMs = 100) {
 }
 
 const CLOSE_GRACE_MS = parseArgMs("--close-grace-ms=", 4500);
-const HEARTBEAT_STALE_MS = parseArgMs("--heartbeat-stale-ms=", 30000);
-const STARTUP_GRACE_MS = parseArgMs("--startup-grace-ms=", 60000);
+const HEARTBEAT_STALE_MS = parseArgMs("--heartbeat-stale-ms=", 180000);
+const STARTUP_GRACE_MS = parseArgMs("--startup-grace-ms=", 90000);
 const SSE_PING_MS = parseArgMs("--ping-ms=", 20000);
 const SWARM_POLL_MS = parseArgMs("--swarm-poll-ms=", 1500, 200);
 const SWARM_FILES = ["swarm.json", "members.json", "plan.json", "board.jsonl"];
 let swarmWatchTimer = null;
 let lastSwarmSignature = null;
+let sleepGuardTimer = null;
+let lastSleepGuardTick = Date.now();
+let warmStatusPromise = null;
+let warmStatusStartedAt = 0;
 
 function broadcast(payload) {
   const msg = `data: ${JSON.stringify(payload)}\n\n`;
@@ -5126,9 +5214,11 @@ async function buildStatusAsync({ fast = false } = {}) {
   // Stage 1: Instant local boot (< 25ms) — zero PowerShell, zero Git, zero network!
   if (fast) {
     const cachedRemote = (localState && localState.CachedRemoteMeta) ? localState.CachedRemoteMeta : null;
+    const hasWarmT3 = cachedT3Procs !== null && Date.now() - cachedT3At < 10000;
     return {
       fastBoot: true,
       statusPending: true,
+      t3Checked: hasWarmT3,
       appName: vInfo.name,
       appVersion: vInfo.version,
       websiteUrl: vInfo.websiteUrl,
@@ -5148,7 +5238,7 @@ async function buildStatusAsync({ fast = false } = {}) {
       gdriveOk: !backend.requiresRclone || !!rcloneExe,
       s3Secrets: getMaskedS3Secrets(),
       suggestedLocalSyncDir: suggestDefaultLocalSyncDir(),
-      t3Processes: [],
+      t3Processes: hasWarmT3 ? cachedT3Procs : [],
       local: {
         exists: local.exists,
         sizeMB: local.sizeMB,
@@ -6720,13 +6810,58 @@ function sendJson(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
+let cachedDefaultBrowserProgId = undefined;
+
+function detectDefaultBrowserProgId() {
+  if (cachedDefaultBrowserProgId !== undefined) return cachedDefaultBrowserProgId;
+  try {
+    const r = spawnSync(
+      "reg.exe",
+      ["query", "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice", "/v", "ProgId"],
+      { encoding: "utf8", timeout: 1000, windowsHide: true }
+    );
+    if (r.status === 0 && r.stdout) {
+      const m = r.stdout.match(/ProgId\s+REG_SZ\s+(\S+)/i);
+      cachedDefaultBrowserProgId = m ? m[1] : "";
+      return cachedDefaultBrowserProgId;
+    }
+  } catch {}
+  cachedDefaultBrowserProgId = "";
+  return cachedDefaultBrowserProgId;
+}
+
 function openAppWindow(url) {
-  const browserCandidates = [
-    path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe"),
-    path.join(process.env.ProgramFiles || "C:\\Program Files", "Microsoft", "Edge", "Application", "msedge.exe"),
-    path.join(process.env.ProgramFiles || "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe"),
-    path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Google", "Chrome", "Application", "chrome.exe"),
+  const pf = process.env.ProgramFiles || "C:\\Program Files";
+  const pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+  const la = process.env.LOCALAPPDATA || path.join(USER_PROFILE, "AppData", "Local");
+  const chromePaths = [
+    path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+    path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+    path.join(la, "Google", "Chrome", "Application", "chrome.exe"),
   ];
+  const bravePaths = [
+    path.join(pf, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+    path.join(la, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+  ];
+  const edgePaths = [
+    path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+    path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+  ];
+
+  // Match user's default Chromium browser first so an already-running browser opens the app window in ~200ms
+  // instead of cold-starting a different browser (e.g. Edge taking 3-8s when the user uses Chrome)!
+  const progId = detectDefaultBrowserProgId().toLowerCase();
+  let browserCandidates;
+  if (progId.includes("chrome")) {
+    browserCandidates = [...chromePaths, ...bravePaths, ...edgePaths];
+  } else if (progId.includes("brave")) {
+    browserCandidates = [...bravePaths, ...chromePaths, ...edgePaths];
+  } else if (progId.includes("edge")) {
+    browserCandidates = [...edgePaths, ...chromePaths, ...bravePaths];
+  } else {
+    browserCandidates = [...chromePaths, ...edgePaths, ...bravePaths];
+  }
+
   for (const exe of browserCandidates) {
     if (fs.existsSync(exe)) {
       const child = spawn(exe, [`--app=${url}`, "--window-size=1040,860"], { detached: true, stdio: "ignore", windowsHide: true });
@@ -6736,6 +6871,86 @@ function openAppWindow(url) {
   }
   const fallback = spawn("cmd.exe", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true });
   fallback.unref();
+}
+
+function writeRuntimeLock(port) {
+  if (noOpen || noAutoExit || requestedPort > 0) return;
+  try {
+    const vInfo = readVersionInfo();
+    writeJsonUtf8(LOOM_RUNTIME_FILE, {
+      pid: process.pid,
+      port,
+      version: vInfo.version,
+      scriptPath: path.resolve(__filename),
+      startedAt: new Date().toISOString(),
+    });
+  } catch {}
+}
+
+function clearRuntimeLockIfSelf() {
+  try {
+    const info = readJsonIfExists(LOOM_RUNTIME_FILE);
+    if (info && Number(info.pid) === process.pid) {
+      fs.rmSync(LOOM_RUNTIME_FILE, { force: true });
+    }
+  } catch {}
+}
+
+async function tryReuseExistingInstance() {
+  if (noOpen || noAutoExit || requestedPort > 0) return false;
+  const info = readJsonIfExists(LOOM_RUNTIME_FILE);
+  if (!info || !info.port || !info.pid) return false;
+  const vInfo = readVersionInfo();
+  if (info.version !== vInfo.version || path.resolve(String(info.scriptPath || "")) !== path.resolve(__filename)) {
+    return false;
+  }
+  try {
+    process.kill(Number(info.pid), 0);
+  } catch {
+    return false;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 350);
+  try {
+    const resp = await fetch(`http://127.0.0.1:${info.port}/api/heartbeat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal: controller.signal,
+    });
+    if (resp.ok) {
+      openAppWindow(`http://127.0.0.1:${info.port}/`);
+      return true;
+    }
+  } catch {
+  } finally {
+    clearTimeout(timer);
+  }
+  return false;
+}
+
+function startSleepJumpGuard() {
+  if (sleepGuardTimer) return;
+  lastSleepGuardTick = Date.now();
+  sleepGuardTimer = setInterval(() => {
+    const now = Date.now();
+    const gap = now - lastSleepGuardTick;
+    lastSleepGuardTick = now;
+    // Wall clock jumped > 20s between 10s ticks => Windows just woke from Sleep / Hibernate!
+    // Never let a sleep wake-up trigger premature standby shutdown.
+    if (gap > 20000) {
+      lastHeartbeatAt = now;
+      closedByBeacon = false;
+      if (shutdownTimer) {
+        clearTimeout(shutdownTimer);
+        shutdownTimer = null;
+        if (sseClients.size === 0 && !noAutoExit && !activeJob) {
+          scheduleShutdownCheck(HEARTBEAT_STALE_MS);
+        }
+      }
+    }
+  }, 10000);
+  if (typeof sleepGuardTimer.unref === "function") sleepGuardTimer.unref();
 }
 
 function cancelShutdownTimers() {
@@ -6752,7 +6967,9 @@ function markClientAlive() {
 
 function performGracefulExit() {
   cancelShutdownTimers();
+  if (sleepGuardTimer) { clearInterval(sleepGuardTimer); sleepGuardTimer = null; }
   stopSwarmWatcher();
+  clearRuntimeLockIfSelf();
   try {
     server.close(() => process.exit(0));
     if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
@@ -6767,24 +6984,54 @@ function scheduleShutdownCheck(delayMs = CLOSE_GRACE_MS) {
   if (shutdownTimer) { clearTimeout(shutdownTimer); shutdownTimer = null; }
   shutdownTimer = setTimeout(() => {
     shutdownTimer = null;
-    if (noAutoExit || sseClients.size > 0 || activeJob) return;
+    if (noAutoExit || sseClients.size > 0 || activeJob) {
+      if (sseClients.size > 0) closedByBeacon = false;
+      return;
+    }
     const sinceHb = Date.now() - lastHeartbeatAt;
-    if (closedByBeacon || sinceHb > HEARTBEAT_STALE_MS) {
+    if (closedByBeacon || sinceHb >= HEARTBEAT_STALE_MS) {
       performGracefulExit();
     } else {
-      // No closing beacon and recent heartbeat: re-check once heartbeat would go stale
+      // No closing beacon and recent heartbeat: wait until heartbeat truly expires (handles Chromium 60s throttling & sleep!)
       const waitMore = Math.max(500, HEARTBEAT_STALE_MS - sinceHb + 500);
       scheduleShutdownCheck(waitMore);
     }
   }, delayMs);
 }
 
+function kickoffWarmStatus() {
+  const now = Date.now();
+  if (warmStatusPromise && now - warmStatusStartedAt < 4000) return warmStatusPromise;
+  warmStatusStartedAt = now;
+  const p = buildStatusAsync({ fast: false }).catch((err) => {
+    if (warmStatusPromise === p) {
+      warmStatusPromise = null;
+      warmStatusStartedAt = 0;
+    }
+    throw err;
+  });
+  warmStatusPromise = p;
+  p.finally(() => {
+    setTimeout(() => {
+      if (warmStatusPromise === p) {
+        warmStatusPromise = null;
+        warmStatusStartedAt = 0;
+      }
+    }, 1500).unref();
+  });
+  return p;
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url, "http://127.0.0.1");
 
-    if (req.method === "GET" && reqUrl.pathname === "/") {
+    // Any live request (except explicit closing beacon) proves the UI window is still alive
+    if (reqUrl.pathname !== "/api/closing") {
       markClientAlive();
+    }
+
+    if (req.method === "GET" && reqUrl.pathname === "/") {
       if (sseClients.size === 0 && !noAutoExit) {
         scheduleShutdownCheck(HEARTBEAT_STALE_MS + 500);
       }
@@ -6825,6 +7072,9 @@ const server = http.createServer(async (req, res) => {
             return;
           }
           res.write(": ping\n\n");
+          // Active SSE connection successfully written => client is alive (even if Chromium throttles JS timers!)
+          lastHeartbeatAt = Date.now();
+          closedByBeacon = false;
         } catch {
           clearInterval(pingTimer);
         }
@@ -6838,7 +7088,11 @@ const server = http.createServer(async (req, res) => {
         sseClients.delete(res);
         if (sseClients.size === 0) {
           stopSwarmWatcher();
-          if (!noAutoExit) scheduleShutdownCheck(CLOSE_GRACE_MS);
+          if (!noAutoExit) {
+            // Fast exit ONLY if the page explicitly sent /api/closing (real window close);
+            // otherwise wait full HEARTBEAT_STALE_MS so background tab suspension or PC wake can reconnect!
+            scheduleShutdownCheck(closedByBeacon ? CLOSE_GRACE_MS : HEARTBEAT_STALE_MS);
+          }
         }
       };
       req.on("close", cleanup);
@@ -6889,12 +7143,20 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && reqUrl.pathname === "/api/status") {
       const fast = reqUrl.searchParams.get("fast") === "1";
-      sendJson(res, 200, await buildStatusAsync({ fast }));
+      const fresh = reqUrl.searchParams.get("fresh") === "1";
+      if (fast) {
+        sendJson(res, 200, await buildStatusAsync({ fast: true }));
+      } else if (!fresh && warmStatusPromise && Date.now() - warmStatusStartedAt < 4000) {
+        sendJson(res, 200, await warmStatusPromise);
+      } else {
+        sendJson(res, 200, await buildStatusAsync({ fast: false }));
+      }
       return;
     }
 
     if (req.method === "GET" && reqUrl.pathname === "/api/t3-status") {
-      sendJson(res, 200, { t3Processes: await getRunningT3ProcessesAsync() });
+      const force = reqUrl.searchParams.get("force") === "1";
+      sendJson(res, 200, { t3Processes: await getRunningT3ProcessesAsync({ full: false, force }) });
       return;
     }
 
@@ -7089,7 +7351,13 @@ function onServerListening() {
   const addr = server.address();
   const url = `http://127.0.0.1:${addr.port}/`;
   console.log(`T3 Loom UI listening at ${url}`);
-  if (!noOpen) openAppWindow(url);
+  writeRuntimeLock(addr.port);
+  startSleepJumpGuard();
+  // Pre-warm full status (T3 process check + Git + remote sync-meta.json) IN PARALLEL while browser opens!
+  if (!noOpen) {
+    kickoffWarmStatus().catch(() => {});
+    openAppWindow(url);
+  }
   if (!noAutoExit) {
     startupGraceTimer = setTimeout(() => {
       startupGraceTimer = null;
@@ -7111,6 +7379,12 @@ server.on("error", (err) => {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 if (isMain) {
-  cleanupObsoleteLegacyFiles();
-  server.listen(requestedPort, "127.0.0.1", onServerListening);
+  (async () => {
+    cleanupObsoleteLegacyFiles();
+    if (await tryReuseExistingInstance()) {
+      process.exit(0);
+      return;
+    }
+    server.listen(requestedPort, "127.0.0.1", onServerListening);
+  })();
 }

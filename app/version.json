@@ -1,17 +1,17 @@
 {
   "name": "T3 Loom",
   "slug": "t3-loom",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "releaseDate": "2027-01-02",
   "updateUrl": "https://t3-loom.pages.dev/manifest.json",
   "websiteUrl": "https://t3-loom.pages.dev",
   "repoUrl": "https://github.com/lollipopwhite/t3-loom",
   "changelog": [
-    "紧急修复 v1.5.0/v1.5.1 在打包较大附件或目录触发流式背压时报错 `once is not defined` 的问题（补齐 node:events 的 once 导入，并新增大文件流式背压自动化回归测试）",
-    "统一 Push 进度日志步骤编号为 [1/7]~[7/7]"
+    "大幅提速启动体验：优先匹配系统默认浏览器（如 Chrome 已在运行则 ~200ms 秒开窗口，不再强行冷启 Edge 耗费 3~8 秒）；服务端启动即在后台并行预热状态与云端检查，并支持单实例秒速复用、缓存 rclone 路径与 2.5 倍提速 T3 进程检测",
+    "彻底修复无限待机断连问题：新增 Web Worker 抗节流心跳、SSE 心跳续命、系统休眠唤醒时钟跳变保护，并将意外断流宽限期提升至 3 分钟（远超浏览器后台 60 秒节流），同时保留关闭窗口 4.5 秒自动清理后台；隐藏窗口时暂停进程轮询，待机近乎零 CPU 占用"
   ],
   "changelogEn": [
-    "Hotfix for `once is not defined` error when streaming large attachment/directory bundles triggered backpressure in v1.5.0/v1.5.1 (restored `import { once } from 'node:events'` with automated streaming backpressure E2E test)",
-    "Aligned Push progress step counters cleanly to [1/7]-[7/7]"
+    "Major launch speedup: respects Windows default Chromium browser (opens in ~200ms when Chrome is already running instead of cold-starting Edge for 3–8s), pre-warms status & remote check in parallel on server boot, adds single-instance fast reuse, caches rclone path, and speeds up T3 process detection 2.5x",
+    "Rock-solid true Infinite Standby: adds throttling-resistant Web Worker heartbeat, SSE ping liveness refresh, OS sleep/wake clock-jump guard, and 3-minute tolerance for unexpected SSE drops (3x Chromium's 60s background throttle) while keeping clean 4.5s exit on real window close; pauses T3 polling when hidden for near-zero idle CPU"
   ]
 }

@@ -1687,7 +1687,7 @@ function positionTooltip(clientX, clientY) {
 }
 
 const TOOLTIP_EN_BY_TITLE = {
-  "无限待机中（关闭窗口自动退出后台）": ["Infinite Standby (Auto-Exit on Close)", "Zero-timeout SSE stream + 15s heartbeat:\n• Stays connected indefinitely while the window is open\n• Press F5 to reconnect seamlessly\n• Closing the window cleanly exits the background server after ~4.5s."],
+  "无限待机中（关闭窗口自动退出后台）": ["Infinite Standby (Auto-Exit on Close)", "Zero-timeout SSE + Web Worker heartbeat + sleep/wake guard:\n• Stays connected indefinitely even minimized, in background, or after PC sleep\n• Press F5 to reconnect seamlessly\n• Closing the window cleanly exits the background server after ~4.5s."],
   "切换低饱和主题": ["Switch Morandi Theme", "Left 3 are soft pastel light themes, right 3 are low-saturation dark themes. Saved automatically."],
   "当前版本与在线更新": ["App Version & Online Updates", "Click to check for updates now.\nIn-place updates replace only allowlisted program files — 100% preserving settings, rclone.conf, and secrets."],
   "刷新 Google Drive 授权": ["Re-Authorize Google Drive", "Opens your browser to refresh the rclone Google Drive OAuth token."],
@@ -2431,7 +2431,7 @@ function renderStatus(st) {
   document.getElementById("activeChips").innerHTML = chips.map(c => `<span class="chip">${esc(c)}</span>`).join("");
 
   const pillT3 = document.getElementById("pillT3");
-  if (st.statusPending) {
+  if (st.statusPending && !st.t3Checked) {
     pillT3.innerHTML = `<span class="dot spin"></span>${esc(L("检测进程中...", "Checking..."))}`;
   } else {
     pillT3.innerHTML = st.t3Processes.length > 0
@@ -2746,7 +2746,7 @@ async function executeApplyUpdate() {
       await new Promise((r) => setTimeout(r, 900));
       while (Date.now() < deadline) {
         try {
-          const ping = await fetch("/api/status", { cache: "no-store" });
+          const ping = await fetch("/api/status?fast=1", { cache: "no-store" });
           if (ping.ok) {
             const st = await ping.json();
             if (st && st.appVersion === targetVer) {
@@ -2789,7 +2789,7 @@ async function loadStatus({ fastFirst = false } = {}) {
       await Promise.all([fastPromise, fullPromise]);
       return;
     }
-    const res = await fetch("/api/status", { cache: "no-store" });
+    const res = await fetch("/api/status?fresh=1", { cache: "no-store" });
     const st = await res.json();
     populateSettingsUI(st);
     renderStatus(st);
@@ -3145,18 +3145,28 @@ async function executeStopT3() {
   }
 }
 
-function setStandbyState(connected) {
+function setStandbyState(state) {
   const badge = document.getElementById("standbyBadge");
   const dot = document.getElementById("standbyDot");
   const text = document.getElementById("standbyText");
   if (!badge || !dot || !text) return;
-  badge.classList.toggle("reconnecting", !connected);
-  dot.className = connected ? "dot ok" : "dot spin";
-  text.textContent = connected ? L("无限待机中", "Infinite Standby") : L("重连服务中...", "Reconnecting...");
+  const mode = state === true ? "connected" : state === false ? "reconnecting" : String(state || "reconnecting");
+  badge.classList.toggle("reconnecting", mode !== "connected");
+  if (mode === "connected") {
+    dot.className = "dot ok";
+    text.textContent = L("无限待机中", "Infinite Standby");
+  } else if (mode === "disconnected") {
+    dot.className = "dot err";
+    text.textContent = L("后台已断开，请重开 T3-Loom.bat", "Disconnected — relaunch T3-Loom.bat");
+  } else {
+    dot.className = "dot spin";
+    text.textContent = L("重连服务中...", "Reconnecting...");
+  }
 }
 
 let activeEventSource = null;
 let reconnectTimer = 0;
+let sseFailCount = 0;
 
 function connectEvents() {
   clearTimeout(reconnectTimer);
@@ -3166,9 +3176,13 @@ function connectEvents() {
   }
   const es = new EventSource("/api/events");
   activeEventSource = es;
-  es.onopen = () => { setStandbyState(true); };
+  es.onopen = () => {
+    sseFailCount = 0;
+    setStandbyState("connected");
+  };
   es.onmessage = (ev) => {
-    setStandbyState(true);
+    sseFailCount = 0;
+    setStandbyState("connected");
     const msg = JSON.parse(ev.data);
     if (msg.type === "log") appendLog(msg.text, msg.level || "");
     else if (msg.type === "progress") setProgress(msg.pct, msg.step);
@@ -3182,15 +3196,17 @@ function connectEvents() {
     }
   };
   es.onerror = () => {
-    setStandbyState(false);
+    sseFailCount++;
+    setStandbyState(sseFailCount >= 12 ? "disconnected" : "reconnecting");
     try { es.close(); } catch {}
     if (activeEventSource === es) activeEventSource = null;
     clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(connectEvents, 1200);
+    const delay = sseFailCount >= 12 ? 3000 : 1200;
+    reconnectTimer = setTimeout(connectEvents, delay);
   };
 }
 
-// Infinite standby liveness: periodic heartbeat + visibility wake + clean close beacon
+// Infinite standby liveness: Web Worker heartbeat (throttling-resistant) + visibility/focus/online wake + clean close beacon
 let closingSent = false;
 function sendHeartbeat() {
   fetch("/api/heartbeat", {
@@ -3198,11 +3214,20 @@ function sendHeartbeat() {
     headers: { "Content-Type": "application/json" },
     body: "{}"
   }).then((res) => {
-    if (res.ok && !activeEventSource) connectEvents();
+    if (res.ok) {
+      sseFailCount = 0;
+      if (!activeEventSource || activeEventSource.readyState === EventSource.CLOSED) {
+        connectEvents();
+      } else {
+        setStandbyState("connected");
+      }
+    }
   }).catch(() => {});
 }
 
-function notifyPageClosing() {
+function notifyPageClosing(ev) {
+  // Ignore bfcache / tab-freeze pagehide events (persisted === true means the window was NOT closed!)
+  if (ev && ev.type === "pagehide" && ev.persisted) return;
   if (closingSent) return;
   closingSent = true;
   try {
@@ -3214,25 +3239,51 @@ function notifyPageClosing() {
   } catch {}
 }
 
-setInterval(sendHeartbeat, 15000);
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") {
-    closingSent = false;
-    sendHeartbeat();
+// Use a lightweight Blob Web Worker so Chromium background-tab throttling doesn't stall heartbeats
+(function startHeartbeatTicker() {
+  let workerStarted = false;
+  try {
+    const blob = new Blob(["setInterval(() => postMessage(1), 15000);"], { type: "application/javascript" });
+    const w = new Worker(URL.createObjectURL(blob));
+    w.onmessage = () => sendHeartbeat();
+    workerStarted = true;
+  } catch {}
+  if (!workerStarted) {
+    setInterval(sendHeartbeat, 15000);
   }
-});
-window.addEventListener("pageshow", () => {
+})();
+
+function onWindowWake() {
   closingSent = false;
   sendHeartbeat();
+  if (!activeEventSource || activeEventSource.readyState === EventSource.CLOSED) {
+    connectEvents();
+  }
+  pollT3StatusNow();
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") onWindowWake();
 });
+window.addEventListener("focus", () => {
+  closingSent = false;
+  sendHeartbeat();
+  if (!activeEventSource || activeEventSource.readyState === EventSource.CLOSED) connectEvents();
+});
+window.addEventListener("online", onWindowWake);
+window.addEventListener("pageshow", onWindowWake);
 window.addEventListener("pagehide", notifyPageClosing);
 window.addEventListener("beforeunload", notifyPageClosing);
 sendHeartbeat();
 
-setInterval(async () => {
-  if (isBusy || !currentStatus) return;
+// Adaptive T3 process status poller: pauses completely while tab is hidden (zero background CPU),
+// polls fast (3.5s) while T3 is running so closing unlocks immediately, and slower (8s) when idle.
+let t3PollTimer = 0;
+async function pollT3StatusNow() {
+  if (isBusy || !currentStatus || document.hidden) return;
   try {
-    const res = await fetch("/api/t3-status");
+    const res = await fetch("/api/t3-status", { cache: "no-store" });
+    if (!res.ok) return;
     const d = await res.json();
     const prevLen = currentStatus.t3Processes.length;
     if (d.t3Processes.length !== prevLen) {
@@ -3242,7 +3293,17 @@ setInterval(async () => {
       if (d.t3Processes.length === 0 && prevLen > 0) loadStatus();
     }
   } catch {}
-}, 3000);
+}
+function scheduleNextT3Poll() {
+  clearTimeout(t3PollTimer);
+  const running = currentStatus && Array.isArray(currentStatus.t3Processes) && currentStatus.t3Processes.length > 0;
+  const interval = running ? 3500 : 8000;
+  t3PollTimer = setTimeout(async () => {
+    await pollT3StatusNow();
+    scheduleNextT3Poll();
+  }, interval);
+}
+scheduleNextT3Poll();
 
 // =====================================================================
 // Single-Layer Infinite Dot Grid + Silky Elastic Overscroll Engine
@@ -5120,7 +5181,7 @@ applyLang(currentLang, false);
 connectEvents();
 loadStatus({ fastFirst: true });
 loadBackups();
-loadSwarm("", { silent: true });
+setTimeout(() => loadSwarm("", { silent: true }), 180);
 </script>
 </body>
 </html>
