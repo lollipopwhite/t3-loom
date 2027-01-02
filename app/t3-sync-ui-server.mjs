@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
@@ -5622,16 +5623,16 @@ async function executeJob(action, { partition = "all", forceAll = false } = {}) 
   try {
     if (action === "push") {
       if (want("db")) {
-        setProgress(10, `[1/6] 压缩 WAL 并分块上传 statev2.sqlite（${backend.label}）...`);
-        logInfo(`[1/6] 正在合并 WAL 并上传 statev2.sqlite 到 ${backend.label} (${backend.displayTarget})...`, "info");
+        setProgress(10, `[1/7] 压缩 WAL 并分块上传 statev2.sqlite（${backend.label}）...`);
+        logInfo(`[1/7] 正在合并 WAL 并上传 statev2.sqlite 到 ${backend.label} (${backend.displayTarget})...`, "info");
         await uploadDatabaseSmart(T3_USERDATA, backend, cfg, stage);
         syncedPartitions.push("db");
       }
 
       if (want("attachments")) {
-        setProgress(28, "[2/6] 同步附件与截图...");
+        setProgress(26, "[2/7] 同步附件与截图...");
         if (cfg.syncAttachments || targetPartition === "attachments") {
-          logInfo("[2/6] 同步 attachments & browser-artifacts...", "info");
+          logInfo("[2/7] 同步 attachments & browser-artifacts...", "info");
           for (const f of ["attachments", "browser-artifacts"]) {
             const d = path.join(T3_USERDATA, f);
             if (fs.existsSync(d)) {
@@ -5651,7 +5652,7 @@ async function executeJob(action, { partition = "all", forceAll = false } = {}) 
           }
           syncedPartitions.push("attachments");
         } else {
-          logInfo("[2/6] 已跳过附件同步。");
+          logInfo("[2/7] 已跳过附件同步。");
         }
       }
 
@@ -5685,17 +5686,17 @@ async function executeJob(action, { partition = "all", forceAll = false } = {}) 
       }
 
       if (want("agents")) {
-        setProgress(58, "[4/6] 同步已勾选的 Agent 会话数据...");
-        logInfo("[4/6] 正在同步已勾选的 Agent 上下文...", "info");
+        setProgress(62, "[5/7] 同步已勾选的 Agent 会话数据...");
+        logInfo("[5/7] 正在同步已勾选的 Agent 上下文...", "info");
         await syncAllAgents("push", backend, cfg, stage, { sinceMs });
         syncedPartitions.push("agents");
       }
 
       if (want("scratch")) {
-        setProgress(80, "[5/6] 同步 Scratch 工作文件...");
+        setProgress(80, "[6/7] 同步 Scratch 工作文件...");
         if ((cfg.syncScratch || targetPartition === "scratch") && fs.existsSync(T3_SCRATCH)) {
           if (cfg.syncScratchBundle) {
-            logInfo(`[5/6] 分区打包同步 Scratch（≤${cfg.maxPackSizeMB || 30}MB 分块 + 指纹增量，过滤依赖/编译产物/>${cfg.scratchMaxFileSize}）...`, "info");
+            logInfo(`[6/7] 分区打包同步 Scratch（≤${cfg.maxPackSizeMB || 30}MB 分块 + 指纹增量，过滤依赖/编译产物/>${cfg.scratchMaxFileSize}）...`, "info");
             await syncScratchBundles({
               mode: "push",
               scratchDir: T3_SCRATCH,
@@ -5708,16 +5709,16 @@ async function executeJob(action, { partition = "all", forceAll = false } = {}) 
               log: logInfo,
             });
           } else {
-            logInfo(`[5/6] 逐文件同步 scratch 文件（跳过 node_modules/build/>${cfg.scratchMaxFileSize}）...`, "info");
+            logInfo(`[6/7] 逐文件同步 scratch 文件（跳过 node_modules/build/>${cfg.scratchMaxFileSize}）...`, "info");
             await backend.syncDirToRemote(T3_SCRATCH, "scratch", { filter: scratchFilterSpec(cfg), verbose: true });
           }
           syncedPartitions.push("scratch");
         } else {
-          logInfo("[5/6] 已跳过 Scratch 文件。");
+          logInfo("[6/7] 已跳过 Scratch 文件。");
         }
       }
 
-      setProgress(95, "[6/6] 更新分区同步元数据...");
+      setProgress(95, "[7/7] 更新分区同步元数据...");
       const syncId = await publishSyncMeta(backend, stage, "Push", {
         remoteMeta,
         syncedPartitions,

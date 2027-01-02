@@ -1,5 +1,17 @@
 [
   {
+    "version": "1.5.2",
+    "releaseDate": "2027-01-02",
+    "changelog": [
+      "紧急修复 v1.5.0/v1.5.1 在打包较大附件或目录触发流式背压时报错 `once is not defined` 的问题（补齐 node:events 的 once 导入，并新增大文件流式背压自动化回归测试）",
+      "统一 Push 进度日志步骤编号为 [1/7]~[7/7]"
+    ],
+    "changelogEn": [
+      "Hotfix for `once is not defined` error when streaming large attachment/directory bundles triggered backpressure in v1.5.0/v1.5.1 (restored `import { once } from 'node:events'` with automated streaming backpressure E2E test)",
+      "Aligned Push progress step counters cleanly to [1/7]-[7/7]"
+    ]
+  },
+  {
     "version": "1.5.1",
     "releaseDate": "2026-12-29",
     "changelog": [
